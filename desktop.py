@@ -202,6 +202,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
     from repair_guide import reply as repair_reply
     from study import request_topic,overview
     from project_skills import requested as project_requested,create as create_project,list_projects
+    from portable import request as transfer_request
     from conversation import reply as conversational_reply,followup,prior_topic
     # Commit the question immediately: even an interruption or an exception
     # leaves a recoverable record. Archive records are distinct from facts.
@@ -211,6 +212,10 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             prior=recent_questions(c,exclude=ident,limit=1)
             previous=prior[0][1] if prior else ""
     try:
+        if transfer_request(q)[0]:
+            result="Я могу перенести всю установку на другой диск. В окне MyAI нажми «Перенести MyAI» и выбери папку назначения."
+            with db() as c:finish_question(c,ident,result,"transfer")
+            return (result,"",[]) if details else result
         topic=request_topic(q)
         if topic is not None:
             if not topic:result="Назови тему, которую нужно изучить. Например: обучись в сети, как создать страницу на PHP."
@@ -309,10 +314,10 @@ def knowledge_report():
     return "\n".join(f"{key}: {value}" for key,value in counts.items())+f"\n\nШаги ранжирования: {rank.steps}\nШаги символьной модели: {char.steps}\nШаги словесной модели: {words.steps}\nСловарь: {len(words.vocab)-3} слов\nПоследняя запись словесной модели: {words.backend}\n\nПроцент обучения показывает выполнение текущей задачи, не общий интеллект."
     
 def main():
-    from tkinter import messagebox, simpledialog
+    from tkinter import messagebox, simpledialog, filedialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 1.3 Alpha — локальная нейросеть')
+    root.title('MyAI 1.4 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -414,6 +419,7 @@ def main():
                     else:
                         status.set(str(value))
                         log(str(value),'status')
+                    if closing:return
                     schedule_auto()
         except queue.Empty:
             pass
@@ -496,10 +502,79 @@ def main():
     bottom.columnconfigure(0,weight=1)
     entry=ttk.Entry(bottom,font=('Segoe UI',12))
     entry.grid(row=0,column=0,sticky='ew',ipady=8,padx=(0,8))
+    def choose_transfer(hint=None,question=None):
+        if busy:return
+        from portable import transfer, target_path, TransferError, SpaceError, Cancelled
+        from experience import begin_question,finish_question,journal
+        initial=Path(hint) if hint else ROOT.parent
+        if not initial.is_dir():initial=ROOT.parent
+        chosen=filedialog.askdirectory(parent=root,title="Выбери диск или папку для новой папки MyAI",initialdir=str(initial),mustexist=True)
+        if not chosen:return
+        try:
+            _,parent,destination=target_path(ROOT,chosen)
+        except (OSError,TransferError) as exc:
+            if messagebox.askretrycancel('Перенос MyAI',str(exc),parent=root):
+                root.after(0,lambda:choose_transfer(None,question))
+            return
+        if not messagebox.askyesno('Перенос MyAI',
+            f'Перенести программу, память, обученные модели, документы и проекты в:\n{destination}\n\n'
+            'Исходная установка останется резервной копией. Временные файлы сборки и окружение Python можно восстановить отдельно. '
+            'Все прочие окна MyAI и программы, редактирующие её файлы, должны быть закрыты. Продолжить?',parent=root):
+            return
+        auto.set(False);schedule_auto()
+        with db() as c:
+            ident=begin_question(c,question or "Перенеси себя на "+str(parent))
+            finish_question(c,ident,"Запрошен перенос в "+str(destination)+". Исходная установка сохранится.","transfer")
+            journal(c,"Перенос MyAI","recorded",str(destination))
+        def work():
+            try:return ("ok",transfer(ROOT,parent,report,stop_scan.is_set))
+            except SpaceError as exc:return ("space",str(exc))
+            except Cancelled as exc:return ("cancelled",str(exc))
+        def done(result):
+            kind,value=result
+            if kind!="ok":
+                status.set(value);log("MyAI: "+value,"status")
+                if kind=="space" and messagebox.askretrycancel("Недостаточно места",value,parent=root):
+                    root.after(0,lambda:choose_transfer(None,question))
+                return
+            status.set("Копия проверена")
+            log("MyAI: перенос завершён. Все перенесённые файлы проверены. Новая папка: "+str(value),"status")
+            try:
+                # The verified copy is now independent. Record completion in both histories.
+                for path in (DATA/"knowledge.sqlite3",value/"local_data"/"knowledge.sqlite3"):
+                    with sqlite3.connect(path,factory=ClosingConnection) as c:
+                        journal(c,"Перенос MyAI","done",str(value))
+            except (OSError,sqlite3.Error) as exc:
+                log("Копия цела, но запись события не удалась: "+str(exc),"status")
+            if messagebox.askyesno("Перенос завершён",
+                f"Новая установка: {value}\n\nЗапустить MyAI с нового носителя и закрыть исходную программу? "
+                "Исходная папка не удаляется.",parent=root):
+                try:
+                    env=os.environ.copy();env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+                    frozen=os.name=="nt" and getattr(sys,"frozen",False)
+                    if frozen:
+                        import ctypes
+                        ctypes.windll.kernel32.SetDllDirectoryW(None)
+                    try:subprocess.Popen([str(value/"MyAI.exe")],cwd=str(value),env=env)
+                    finally:
+                        if frozen:ctypes.windll.kernel32.SetDllDirectoryW(sys._MEIPASS)
+                except OSError as exc:
+                    messagebox.showerror("Запуск MyAI","Копия сохранена. Запусти MyAI.exe вручную: "+str(exc),parent=root)
+                    return
+                close()
+        launch("Переношу MyAI…",work,done)
+    transferbtn=ttk.Button(panel,text='Перенести MyAI',command=choose_transfer)
+    transferbtn.grid(row=0,column=0,sticky='e',pady=(0,12))
     def send(event=None):
         nonlocal last_question,last_candidate,last_sources
         q=entry.get().strip()
         if not q or busy: return
+        from portable import request as transfer_request
+        relocating,hint=transfer_request(q)
+        if relocating:
+            entry.delete(0,'end');log('Вы: '+q,'user')
+            choose_transfer(hint,q)
+            return
         old=last_question or ""
         online=network.get()
         def show(result):
@@ -579,7 +654,7 @@ def main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.3 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.4 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -601,7 +676,7 @@ def main():
             close()
     updatebtn=ttk.Button(footer,text='Обновить',command=update_app)
     updatebtn.pack(side='right')
-    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn,developbtn)
+    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn,developbtn,transferbtn)
     def buttons_state(state):
         for b in activebuttons: b.configure(state=state)
     def close():
@@ -637,6 +712,8 @@ def self_test():
         from web_search import query_from
         from reasoning import compose
         from study import request_topic
+        from portable import request as transfer_request
+        assert transfer_request("Перенеси себя")[0]
         from project_skills import build_page
         assert request_topic('Обучись в сети: PHP')=='PHP'
         assert 'htmlspecialchars' in build_page('Тест','Привет')
