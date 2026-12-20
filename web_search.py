@@ -1,5 +1,5 @@
 """Opt-in public search. Only the current query is sent; no local context.
-Results are unverified, not automatically incorporated into training data.
+Results are unverified; public article text may be retained by the learning loop.
 """
 import json
 import re
@@ -43,7 +43,7 @@ def wikipedia(query):
     return rows
 
 class SearchHTML(HTMLParser):
-    """DuckDuckGo HTML results. Never follows result URLs automatically."""
+    """DuckDuckGo HTML results; public articles are read separately."""
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.rows=[]; self.capture=None; self.parts=[]; self.href=""
@@ -70,10 +70,72 @@ class SearchHTML(HTMLParser):
             elif self.rows:self.rows[-1]["text"]=value
             self.capture=None; self.parts=[]
 
+class ArticleHTML(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.active=None
+        self.parts=[]
+        self.rows=[]
+        self.skip=0
+    def handle_starttag(self,tag,attrs):
+        if tag in ("script","style","nav","footer","header","aside"):
+            self.skip+=1
+        if not self.skip and tag in ("p","h1","h2","h3","li"):
+            self.active=tag
+            self.parts=[]
+    def handle_data(self,data):
+        if self.active and not self.skip:
+            self.parts.append(data)
+    def handle_endtag(self,tag):
+        if tag in ("script","style","nav","footer","header","aside"):
+            self.skip=max(0,self.skip-1)
+        if tag==self.active:
+            value=" ".join(" ".join(self.parts).split())
+            if len(value)>=45:
+                self.rows.append(value)
+            self.active=None
+
+def public_url(url):
+    import socket, ipaddress
+    p=urlparse(url)
+    if p.scheme not in ("http","https") or not p.hostname or p.username or p.password or p.port not in (None,80,443):
+        return False
+    try:
+        addresses=socket.getaddrinfo(p.hostname,p.port or (443 if p.scheme=="https" else 80),type=socket.SOCK_STREAM)
+        return bool(addresses) and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses)
+    except (OSError,ValueError):
+        return False
+
+def read_public_article(row):
+    from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
+    class PublicRedirect(HTTPRedirectHandler):
+        def redirect_request(self,req,fp,code,msg,headers,newurl):
+            if not public_url(newurl):
+                raise ValueError("Non-public redirect")
+            return super().redirect_request(req,fp,code,msg,headers,newurl)
+    try:
+        if not public_url(row["url"]):
+            return row
+        opener=build_opener(ProxyHandler({}),PublicRedirect())
+        with opener.open(Request(row["url"],headers=HEADERS),timeout=7) as response:
+            if response.headers.get_content_type()!="text/html":
+                return row
+            parser=ArticleHTML()
+            parser.feed(response.read(700000).decode(response.headers.get_content_charset() or "utf-8",errors="replace"))
+        body="\n".join(dict.fromkeys(parser.rows))[:40000]
+        if len(body)>=350:
+            return dict(row,text=body,kind="article")
+    except Exception:
+        pass
+    return row
+
 def general_web(query):
     parser=SearchHTML()
     parser.feed(fetch("https://html.duckduckgo.com/html/?"+urlencode({"q":query[:300],"kl":"ru-ru"})))
-    return [r for r in parser.rows if r["text"]][:6]
+    rows=[r for r in parser.rows if r["text"]][:6]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        expanded=list(pool.map(read_public_article,rows[:4]))
+    return expanded+rows[4:]
 
 def books(query):
     data=api("https://openlibrary.org/search.json",{"q":query[:300],"fields":"title,author_name,key","limit":3})
@@ -104,7 +166,7 @@ def retrieve(query):
     return records,list(dict.fromkeys(warnings))
 
 def _retrieve_once(query):
-    providers=[("Википедия",wikipedia),("Веб-поиск",general_web)]
+    providers=[("Веб-поиск",general_web),("Википедия",wikipedia)]
     if re.search(r"\b(книг\w*|литератур\w*|автор\w*|роман\w*)\b",query,re.I):
         providers.append(("Open Library",books))
     records=[]; warnings=[]
