@@ -22,12 +22,12 @@ def calculate(q):
     try: return "Результат: "+str(visit(ast.parse(s,mode="eval").body))
     except (ValueError,SyntaxError,ArithmeticError): return "Не удалось вычислить выражение. Проверь числа и операции."
 
-def respond(q,c,data,previous=""):
+def respond(q,c,data,previous="",check_confirmed=True):
     from neural_model import STARTER, passages, NeuralRanker
     key=normalize(q)
     c.execute("CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT)")
-    known=best_confirmed(c,q)
+    known=best_confirmed(c,q) if check_confirmed else None
     if known: return known
     if key.startswith("запомни что ") and len(q)<1000:
         fact=re.sub(r"^запомни\s+что\s*[,]?\s*","",q,flags=re.I).strip()

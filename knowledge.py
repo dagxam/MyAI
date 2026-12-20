@@ -56,6 +56,9 @@ def training_pairs(c):
         question="Какой прошлый опыт ремонта: "+symptom
         answer=f"Пользователь сообщил, что на устройстве {device or 'не указано'} помогло: {action}. Это результат конкретного случая."
         pairs.setdefault(normalize(question),(question,answer))
+    from mind import training_examples
+    for q,a in training_examples(c):
+        pairs.setdefault(normalize(q),(q,a))
     return list(pairs.values())
 
 def stats(c):

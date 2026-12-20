@@ -32,6 +32,8 @@ def db():
     from experience import setup as setup_experience
     setup(c)
     setup_experience(c)
+    from mind import setup as setup_mind
+    setup_mind(c)
     return c
 def recorded_activity(name):
     """Keep start and outcome in the local journal even if an operation fails."""
@@ -107,6 +109,9 @@ def learn(report, device=False, cancelled=lambda: False):
             except Exception as e:
                 errors += 1
                 report(f'{p.name}: {e}')
+        if not cancelled():
+            from mind import sync
+            sync(c)
     return f'Новых/изменённых: {count}; без изменений: {skipped}; ошибок: {errors}.'+(' Сканирование остановлено.' if cancelled() else '')
 @recorded_activity("Исправление ответа")
 def correct(q, a):
@@ -115,11 +120,29 @@ def correct(q, a):
         c.execute('INSERT OR REPLACE INTO corrections VALUES (?,?)',(q.strip().lower(),a.strip()))
     return 'Исправлено: '+q
 
+@recorded_activity("Развитие интеллекта")
+def develop(report, cancelled=lambda:False):
+    from mind import sync,review,statistics
+    if cancelled():return "Развитие остановлено."
+    report("Обновляю связи между изученными фактами…")
+    with db() as c:
+        sync(c)
+        checked,found=review(c,DATA,report,cancelled)
+        stats=statistics(c)
+    if cancelled():return "Развитие остановлено. Выполненная проверка сохранена."
+    return (f"Развитие завершено. Исходных утверждений: {stats['Исходные утверждения']}; "
+            f"логических выводов: {stats['Логические выводы']}; "
+            f"противоречивых пар: {stats['Противоречивые пары']}. "
+            f"Проверено прежних вопросов: {checked}; новых возможных ответов: {found}. "
+            "Спроси «Покажи новые ответы» или «Сделай выводы».")
+
 @recorded_activity("Обучение нейросетей")
 def train(report, cancelled=lambda:False, only_changed=False):
     from neural_model import train_models, STARTER
     from training_backend import train_words
     from knowledge import training_pairs
+    report(develop(report,cancelled))
+    if cancelled():return "Обучение остановлено."
     with db() as c:
         corrections=training_pairs(c)
         # Explicit training materials only. Wide disk scans remain searchable,
@@ -149,7 +172,9 @@ def train(report, cancelled=lambda:False, only_changed=False):
 def answer(q, previous="", online=False, details=False):
     from dialogue import respond
     from web_search import query_from, search
-    from knowledge import cache
+    from knowledge import cache,best_confirmed
+    from mind import interact as mind_interact,review_report,statistics as mind_statistics
+    from reasoning import normalize
     from neural_model import NeuralRanker
     from experience import begin_question,finish_question,memory_command,repair_context,recalled_answer,recent_questions
     from repair_guide import reply as repair_reply
@@ -164,9 +189,24 @@ def answer(q, previous="", online=False, details=False):
         with db() as c:
             result=memory_command(c,q,exclude=ident)
             candidate=""; sources=[]; origin="memory"
+            key=normalize(q)
+            if result is None and key in {"покажи новые ответы","новые ответы","какие вопросы ты еще не решил","что ты еще не знаешь","неотвеченные вопросы"}:
+                result=review_report(c)
+            if result is None and key in {"как ты развиваешься","как ты думаешь","статистика интеллекта","что ты умеешь выводить"}:
+                result="Локальное логическое ядро:\n"+"\n".join(f"{n}: {v}" for n,v in mind_statistics(c).items())
+            if result is None and query_from(q) is None:
+                # A confirmed correction takes priority over inferred material.
+                confirmed=best_confirmed(c,q)
+                if confirmed:
+                    result=confirmed;candidate=confirmed;origin="local"
+                else:
+                    inferred=mind_interact(c,q)
+                    if inferred:
+                        result=inferred;origin="logic"
+                        if result.startswith(("Да, при данных","Нет, согласно","Логический вывод:","Сведения в памяти:")):candidate=result
             if result is None:
                 query=query_from(q)
-                result=respond(q,c,DATA,previous) if query is None else 'Для поиска включи сеть.'
+                result=respond(q,c,DATA,previous,check_confirmed=False) if query is None else 'Для поиска включи сеть.'
                 unknown=result.startswith('Не нашёл достаточно')
                 origin="documents" if result.startswith('В изученных материалах:') else "local"
                 guide=repair_reply(q) if query is None and unknown else None
@@ -206,8 +246,10 @@ def knowledge_report():
     from knowledge import stats
     from neural_model import NeuralRanker,TinyLanguage
     from word_model import WordLanguage
+    from mind import statistics as mind_statistics
     with db() as c:
         counts=stats(c)
+        counts.update(mind_statistics(c))
     rank=NeuralRanker(DATA/'ranker.npz')
     char=TinyLanguage(DATA/'language.npz')
     words=WordLanguage(DATA/'words.npz')
@@ -217,7 +259,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 1.1.1 Alpha — локальная нейросеть')
+    root.title('MyAI 1.2 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -474,10 +516,11 @@ def main():
         log(f'Опыт ремонта №{ident} сохранён. Теперь его можно использовать при похожей проблеме.','status')
     repairbtn=ttk.Button(actions,text='Опыт ремонта',command=repair_entry)
     repairbtn.pack(side='left',padx=3)
+    developbtn=sidebar('Развивать интеллект',lambda:launch('Развиваю интеллект…',lambda:develop(report,stop_scan.is_set)))
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.1.1 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.2 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -499,7 +542,7 @@ def main():
             close()
     updatebtn=ttk.Button(footer,text='Обновить',command=update_app)
     updatebtn.pack(side='right')
-    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn)
+    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn,developbtn)
     def buttons_state(state):
         for b in activebuttons: b.configure(state=state)
     def close():
@@ -511,7 +554,7 @@ def main():
         closing=True
         root.destroy()
     root.protocol('WM_DELETE_WINDOW',close)
-    log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта».','status')
+    log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта». Нажми «Развивать интеллект», чтобы проверить прежние вопросы и получить новые выводы.','status')
     try:
         with db() as c:
             recent=c.execute('SELECT question,answer FROM history ORDER BY rowid DESC LIMIT 10').fetchall()
@@ -541,6 +584,14 @@ def self_test():
             assert rank.w.size and lm.w.size and WordLanguage(path/'words.npz').w.size
             assert query_from('поиск: тест')=='тест'
             assert compose('теплотрасса', [('test','','Теплотрасса в аварийном состоянии.')])
+            from mind import interact
+            from knowledge import setup
+            from contextlib import closing
+            with closing(sqlite3.connect(':memory:')) as c:
+                setup(c)
+                interact(c,'SSD является накопителем')
+                interact(c,'Накопитель является устройством')
+                assert 'Логический вывод' in interact(c,'Является ли SSD устройством?')
         root=tk.Tk()
         root.withdraw()
         root.update_idletasks()
