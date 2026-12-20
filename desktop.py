@@ -34,6 +34,8 @@ def db():
     setup_experience(c)
     from mind import setup as setup_mind
     setup_mind(c)
+    from study import setup as setup_study
+    setup_study(c)
     return c
 def recorded_activity(name):
     """Keep start and outcome in the local journal even if an operation fails."""
@@ -147,8 +149,9 @@ def train(report, cancelled=lambda:False, only_changed=False):
         corrections=training_pairs(c)
         # Explicit training materials only. Wide disk scans remain searchable,
         # but their contents are not incorporated into model weights automatically.
-        docs=[]
-        total=0
+        from study import training_texts
+        docs=training_texts(c)
+        total=sum(len(text) for text in docs)
         for path, body in c.execute('SELECT path,substr(body,1,16000) FROM documents ORDER BY rowid DESC'):
             if Path(path).is_absolute() or path=="Характеристики устройства":
                 continue
@@ -169,7 +172,26 @@ def train(report, cancelled=lambda:False, only_changed=False):
     return status+f" • словесная модель: {words.steps} шагов, {len(words.vocab)-3} слов, {words.backend}"
 
 
-def answer(q, previous="", online=False, details=False):
+@recorded_activity("Изучение темы в сети")
+def study_online(topic,report,cancelled):
+    from study import collect,save,report_for
+    from web_search import private_query
+    if not topic or private_query(topic):return "Укажи общую тему без личных данных."
+    rows,warnings=collect(topic,report,cancelled)
+    with db() as c:
+        full,short=save(c,topic,rows)
+        result=report_for(c,topic,warnings)
+    if cancelled():return result+"\nОбучение остановлено."
+    if full:
+        try:
+            report("Материалы сохранены. Обучаю локальные модели…")
+            trained=train(report,cancelled,only_changed=True)
+            result+="\n\n"+trained
+        except Exception as exc:
+            result+="\n\nМатериалы сохранены, но тренировка моделей не завершена: "+str(exc)
+    return result
+
+def answer(q, previous="", online=False, details=False, report=lambda s:None, cancelled=lambda:False):
     from dialogue import respond
     from web_search import query_from, search
     from knowledge import cache,best_confirmed
@@ -178,6 +200,9 @@ def answer(q, previous="", online=False, details=False):
     from neural_model import NeuralRanker
     from experience import begin_question,finish_question,memory_command,repair_context,recalled_answer,recent_questions
     from repair_guide import reply as repair_reply
+    from study import request_topic,overview
+    from project_skills import requested as project_requested,create as create_project,list_projects
+    from conversation import reply as conversational_reply,followup,prior_topic
     # Commit the question immediately: even an interruption or an exception
     # leaves a recoverable record. Archive records are distinct from facts.
     with db() as c:
@@ -186,10 +211,25 @@ def answer(q, previous="", online=False, details=False):
             prior=recent_questions(c,exclude=ident,limit=1)
             previous=prior[0][1] if prior else ""
     try:
+        topic=request_topic(q)
+        if topic is not None:
+            if not topic:result="Назови тему, которую нужно изучить. Например: обучись в сети, как создать страницу на PHP."
+            elif not online:result="Включи кнопку «Сеть», затем повтори просьбу. Я изучу доступные материалы по этой теме."
+            else:result=study_online(topic,report,cancelled)
+            with db() as c:finish_question(c,ident,result,"study")
+            return (result,"",[]) if details else result
         with db() as c:
             result=memory_command(c,q,exclude=ident)
             candidate=""; sources=[]; origin="memory"
             key=normalize(q)
+            if result is None and key in {"что ты изучил","что ты изучил в сети","что ты выучил","что ты узнал","чему ты научился","изученные темы","мои навыки","твои навыки","что ты научился делать"}:
+                result=overview(c);origin="study"
+            if result is None and key in {"мои проекты","покажи проекты","где проекты","что ты создал","созданные страницы"}:
+                result=list_projects(c,ROOT);origin="project"
+            if result is None and project_requested(q):
+                result=create_project(c,ROOT,q);origin="project"
+                from experience import journal
+                journal(c,"Практический навык PHP","done" if result.startswith("Готово!") else "recorded",q)
             if result is None and key in {"покажи новые ответы","новые ответы","какие вопросы ты еще не решил","что ты еще не знаешь","неотвеченные вопросы"}:
                 result=review_report(c)
             if result is None and key in {"как ты развиваешься","как ты думаешь","статистика интеллекта","что ты умеешь выводить"}:
@@ -200,15 +240,26 @@ def answer(q, previous="", online=False, details=False):
                 if confirmed:
                     result=confirmed;candidate=confirmed;origin="local"
                 else:
-                    inferred=mind_interact(c,q)
+                    conversation=conversational_reply(c,q)
+                    if conversation:
+                        result=conversation;origin="conversation"
+                    inferred=mind_interact(c,q) if result is None else None
                     if inferred:
                         result=inferred;origin="logic"
                         if result.startswith(("Да, при данных","Нет, согласно","Логический вывод:","Сведения в памяти:")):candidate=result
             if result is None:
                 query=query_from(q)
-                result=respond(q,c,DATA,previous,check_confirmed=False) if query is None else 'Для поиска включи сеть.'
+                context_topic=prior_topic(c,ident) if followup(q) else None
+                local_q=context_topic or q
+                result=respond(local_q,c,DATA,previous,check_confirmed=bool(context_topic)) if query is None else 'Для поиска включи сеть.'
                 unknown=result.startswith('Не нашёл достаточно')
                 origin="documents" if result.startswith('В изученных материалах:') else "local"
+                if unknown and context_topic:
+                    remembered=recalled_answer(c,context_topic,exclude=ident)
+                    if remembered:
+                        result="Продолжим тему «"+context_topic+"».\n"+remembered;unknown=False;origin="recall"
+                    else:
+                        result="Могу продолжить тему «"+context_topic+"». Уточни, какой именно момент тебе объяснить.";unknown=False
                 guide=repair_reply(q) if query is None and unknown else None
                 past=repair_context(c,q) if query is None else None
                 if unknown and (guide or past):
@@ -228,7 +279,7 @@ def answer(q, previous="", online=False, details=False):
                     if recalled:
                         result=recalled
                         origin="recall"
-                elif query is None and not result.startswith(('Уточни,','Сохранил')):
+                elif query is None and not context_topic and origin != 'recall' and not result.startswith(('Уточни,','Сохранил')):
                     candidate=result
                     if past:result+="\n\n"+past
             finish_question(c,ident,result,origin)
@@ -247,9 +298,11 @@ def knowledge_report():
     from neural_model import NeuralRanker,TinyLanguage
     from word_model import WordLanguage
     from mind import statistics as mind_statistics
+    from study import statistics as study_statistics
     with db() as c:
         counts=stats(c)
         counts.update(mind_statistics(c))
+        counts.update(study_statistics(c))
     rank=NeuralRanker(DATA/'ranker.npz')
     char=TinyLanguage(DATA/'language.npz')
     words=WordLanguage(DATA/'words.npz')
@@ -259,7 +312,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 1.2 Alpha — локальная нейросеть')
+    root.title('MyAI 1.3 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -415,10 +468,14 @@ def main():
     learnbtn=sidebar('Обучиться',lambda:launch('Изучаю папку education…',learn_and_train),True)
     trainbtn=sidebar('Тренировать нейросеть',lambda:launch('Обучаю нейросети…',lambda:train(report,stop_scan.is_set)))
     sidebar('Папка обучения',open_education)
+    def open_projects():
+        folder=ROOT/'projects';folder.mkdir(exist_ok=True)
+        os.startfile(str(folder))
+    sidebar('Папка проектов',open_projects)
     ttk.Checkbutton(left,text='Самообучение',variable=auto,command=toggle_auto).pack(anchor='w',padx=16,pady=(14,4))
     sidebar('Остановить',stop)
     def toggle_network():
-        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку текущего вопроса в Википедию, DuckDuckGo и при необходимости Open Library? Веб-результаты непроверенные. Документы и память не отправляются.'):
+        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку текущего вопроса в Википедию, DuckDuckGo и при необходимости Open Library? Веб-результаты непроверенные. При команде «Обучись в сети» отправляется только заданная тема, для PHP читается официальное руководство. Документы и память не отправляются.'):
             network.set(False)
         netbtn.configure(text='Сеть: ВКЛ' if network.get() else 'Сеть: ВЫКЛ',style='Online.TButton' if network.get() else 'Offline.TButton')
     def switch_network():
@@ -450,7 +507,9 @@ def main():
             a,last_candidate,last_sources=result
             log('MyAI: '+a)
             status.set('Готов к работе')
-        if launch('Анализирую вопрос…',lambda:answer(q,old,online,details=True),show):
+        from study import request_topic
+        label='Обучаюсь в сети…' if request_topic(q) is not None and online else 'Анализирую вопрос…'
+        if launch(label,lambda:answer(q,old,online,details=True,report=report,cancelled=stop_scan.is_set),show):
             last_question=q
             last_candidate=''
             last_sources=[]
@@ -520,7 +579,7 @@ def main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.2 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.3 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -554,7 +613,7 @@ def main():
         closing=True
         root.destroy()
     root.protocol('WM_DELETE_WINDOW',close)
-    log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта». Нажми «Развивать интеллект», чтобы проверить прежние вопросы и получить новые выводы.','status')
+    log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта». Напиши «Обучись в сети: PHP», чтобы изучить тему, или нажми «Развивать интеллект» для повторной проверки прежних вопросов.','status')
     try:
         with db() as c:
             recent=c.execute('SELECT question,answer FROM history ORDER BY rowid DESC LIMIT 10').fetchall()
@@ -577,6 +636,10 @@ def self_test():
         from word_model import WordLanguage
         from web_search import query_from
         from reasoning import compose
+        from study import request_topic
+        from project_skills import build_page
+        assert request_topic('Обучись в сети: PHP')=='PHP'
+        assert 'htmlspecialchars' in build_page('Тест','Привет')
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)
             rank=NeuralRanker(path/'ranker.npz')

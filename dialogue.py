@@ -50,7 +50,9 @@ def respond(q,c,data,previous="",check_confirmed=True):
         query=previous+" "+q
     if not terms(query): return "Уточни, пожалуйста, о чём вопрос."
     from pathlib import PureWindowsPath
-    records=((path,PureWindowsPath(path).stem,body) for path,body in c.execute("SELECT path,body FROM documents"))
+    from itertools import chain
+    from study import records as study_records
+    records=chain(((path,PureWindowsPath(path).stem,body) for path,body in c.execute("SELECT path,body FROM documents")),study_records(c))
     ranker=NeuralRanker(data/"ranker.npz")
     selected=compose(query,records,ranker)
     if not selected:
