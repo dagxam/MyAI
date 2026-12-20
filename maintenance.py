@@ -1,4 +1,4 @@
-"""MyAI Windows maintenance: safe fast-forward and staged EXE build."""
+"""MyAI Windows maintenance: safe update, source backup and staged EXE build."""
 import argparse
 import hashlib
 import os
@@ -62,6 +62,54 @@ def find_git():
                 continue
     raise RuntimeError("Git not found. Install Git for Windows or use GitHub Desktop to Pull origin.")
 
+def update_source_paths(git):
+    """Only application sources tracked in the old or incoming Git revision.
+    Exclude user documents, data, model weights, legacy memory and caches.
+    """
+    tracked=set(capture([git,"ls-tree","-r","--name-only","HEAD"]).splitlines())
+    paths=tracked | set(capture([git,"ls-tree","-r","--name-only","FETCH_HEAD"]).splitlines())
+    permitted=[]
+    for name in sorted(paths):
+        path=Path(name)
+        if path.name!=name or name in {"memory.json"}:continue
+        if name not in tracked and not (ROOT/name).exists():continue
+        if name in {".gitignore",".gitattributes","README.md","requirements-desktop.txt"} or path.suffix in {".py",".bat"}:
+            permitted.append(name)
+    return permitted
+
+def fast_forward(git):
+    # Avoid any reset, force or clean. A separate local backup is made only
+    # after the user agrees to temporarily put conflicting source files aside.
+    if run([git,"merge-base","--is-ancestor","HEAD","FETCH_HEAD"],check=False):
+        raise RuntimeError("Local branch has different commits. No files changed. Open GitHub Desktop to inspect local commits.")
+    if run([git,"merge","--ff-only","FETCH_HEAD"],check=False)==0:
+        return
+    paths=update_source_paths(git)
+    dirty=capture([git,"status","--porcelain","--untracked-files=all","--",*paths]) if paths else ""
+    if not dirty:
+        raise RuntimeError("Git merge failed for a reason other than changed app sources. See logs\\update.log.")
+    say("Local application source files prevent this update:")
+    say(dirty)
+    say("The updater can save a local backup of the application sources and stash only these source files.")
+    say("Your education, local_data, models and memory files are excluded.")
+    try:
+        answer=input("Back up the changed app files and continue? [Y/N]: ").strip().lower()
+    except EOFError:
+        answer=""
+    if answer not in {"y","yes","д","да"}:
+        raise RuntimeError("Update cancelled. No local changes were moved.")
+    stamp=time.strftime("%Y%m%d-%H%M%S")+"-"+str(time.time_ns())
+    backup=ROOT/"local_data"/"update_source_backup"/stamp
+    backup.mkdir(parents=True)
+    for name in paths:
+        f=ROOT/name
+        if f.is_symlink():raise RuntimeError("Source symlink detected; update cancelled before Git stash.")
+        if f.is_file():shutil.copy2(f,backup/name)
+    say("Local source backup: "+str(backup))
+    run([git,"stash","push","--include-untracked","-m","MyAI source backup "+stamp,"--",*paths])
+    say("Saved Git stash: "+capture([git,"rev-parse","refs/stash"]))
+    run([git,"merge","--ff-only","FETCH_HEAD"])
+
 def update():
     git=find_git()
     say(f"Git found: {git}")
@@ -74,10 +122,9 @@ def update():
         raise RuntimeError("Unexpected Git origin. Update cancelled to protect this folder.")
     if capture([git,"symbolic-ref","--short","HEAD"])!="main":
         raise RuntimeError("Select the main branch in GitHub Desktop and try again.")
-    # No force, no reset, no clean, no stash of local files.
     say("Fetching main from GitHub...")
     run([git,"fetch","origin","main"])
-    run([git,"merge","--ff-only","FETCH_HEAD"])
+    fast_forward(git)
     if capture([git,"rev-parse","HEAD"])!=capture([git,"rev-parse","FETCH_HEAD"]):
         raise RuntimeError("Local main differs from GitHub. Resolve local commits first; no files were reset.")
     say("Source revision: "+capture([git,"rev-parse","--short","HEAD"]))
@@ -141,8 +188,13 @@ def build(launch=False):
         raise RuntimeError("Python virtual environment failed. Install a supported 64-bit Python.")
     say("Checking tkinter before build...")
     run([py,"-c","import tkinter; r=tkinter.Tk(); r.withdraw(); r.destroy()"])
-    say("Installing build dependencies...")
-    run([py,"-m","pip","install","-r","requirements-desktop.txt"])
+    say("Checking existing build dependencies...")
+    probe=subprocess.run([str(py),"-c","import pypdf, docx, openpyxl, PyInstaller, numpy; assert (1,26) <= tuple(map(int,numpy.__version__.split('.')[:2])) < (3,0)"],cwd=ROOT,capture_output=True,timeout=60)
+    if probe.returncode:
+        say("Installing missing or incompatible build dependencies...")
+        run([py,"-m","pip","install","--disable-pip-version-check","-r","requirements-desktop.txt"])
+    else:
+        say("Build dependencies are already installed.")
     say("Testing neural network before building...")
     run([py,"-m","unittest","-v","test_neural_model","test_maintenance","test_v1","test_experience"])
     # A unique staging directory prevents accidentally copying an old dist EXE.

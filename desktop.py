@@ -15,8 +15,17 @@ EDU = ROOT / 'education'
 DATA = ROOT / 'local_data'
 EDU.mkdir(exist_ok=True)
 DATA.mkdir(exist_ok=True)
+class ClosingConnection(sqlite3.Connection):
+    # sqlite3.Connection's default context manager commits but never closes.
+    # Windows refuses to delete or move a database with an open connection.
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
 def db():
-    c = sqlite3.connect(DATA / 'knowledge.sqlite3')
+    c = sqlite3.connect(DATA / 'knowledge.sqlite3',factory=ClosingConnection)
     c.execute('CREATE TABLE IF NOT EXISTS documents (path TEXT PRIMARY KEY, body TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS history (question TEXT, answer TEXT)')
     from knowledge import setup
@@ -208,7 +217,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 1.1 Alpha — локальная нейросеть')
+    root.title('MyAI 1.1.1 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -468,7 +477,7 @@ def main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.1 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.1.1 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:

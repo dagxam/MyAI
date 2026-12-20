@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,13 @@ class ExperienceTests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.temp.cleanup()
+    def test_database_unlocks_after_context(self):
+        with desktop.db() as c:
+            c.execute("SELECT 1")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            c.execute("SELECT 1")
+        path=self.data/"knowledge.sqlite3"
+        path.rename(self.data/"moved.sqlite3")
     def test_every_question_saved_and_recalled(self):
         self.assertIn("Результат",desktop.answer("2+2"))
         self.assertIn("Не нашёл",desktop.answer("Где растут бананы?"))
@@ -28,9 +36,10 @@ class ExperienceTests(unittest.TestCase):
             self.assertEqual(c.execute("SELECT count(*) FROM dialogue_meta WHERE state='done'").fetchone()[0],4)
             self.assertEqual(training_pairs(c),[])
     def test_error_and_old_history_survive(self):
-        with sqlite3.connect(self.data/"knowledge.sqlite3") as c:
-            c.execute("CREATE TABLE history(question TEXT,answer TEXT)")
-            c.execute("INSERT INTO history VALUES (?,?)",("Старый вопрос","Старый ответ"))
+        with closing(sqlite3.connect(self.data/"knowledge.sqlite3")) as c:
+            with c:
+                c.execute("CREATE TABLE history(question TEXT,answer TEXT)")
+                c.execute("INSERT INTO history VALUES (?,?)",("Старый вопрос","Старый ответ"))
         with patch("dialogue.respond",side_effect=RuntimeError("test error")):
             with self.assertRaises(RuntimeError):desktop.answer("Новый вопрос")
         with desktop.db() as c:
