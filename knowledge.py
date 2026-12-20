@@ -48,9 +48,19 @@ def training_pairs(c):
     for table in ("corrections","approved_knowledge"):
         for q,a in c.execute("SELECT question,answer FROM "+table+" ORDER BY rowid DESC LIMIT 250"):
             pairs.setdefault(normalize(q),(q,a))
+    # Confirmed successful *reported* cases are examples of past experience,
+    # not universal solutions. Failed cases remain searchable in the journal.
+    from experience import setup as setup_experience
+    setup_experience(c)
+    for symptom,device,action in c.execute("SELECT symptom,device,action FROM repair_cases WHERE outcome='fixed' ORDER BY id DESC LIMIT 100"):
+        question="Какой прошлый опыт ремонта: "+symptom
+        answer=f"Пользователь сообщил, что на устройстве {device or 'не указано'} помогло: {action}. Это результат конкретного случая."
+        pairs.setdefault(normalize(question),(question,answer))
     return list(pairs.values())
 
 def stats(c):
     setup(c)
+    from experience import setup as setup_experience
+    setup_experience(c)
     return {k:c.execute("SELECT count(*) FROM "+v).fetchone()[0] for k,v in (
-      ("Документы","documents"),("Сохранённые факты","facts"),("Исправления","corrections"),("Подтверждённые знания","approved_knowledge"),("Сетевые запросы (кеш, не обучение)","online_cache"),("Диалоги","history"))}
+      ("Документы","documents"),("Сохранённые факты","facts"),("Исправления","corrections"),("Подтверждённые знания","approved_knowledge"),("Сетевые запросы (кеш, не обучение)","online_cache"),("Диалоги","history"),("Действия в журнале","activity_log"),("Случаи ремонта","repair_cases"),("Сообщённые сведения о пользователе","profile_memory"))}

@@ -20,8 +20,31 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS documents (path TEXT PRIMARY KEY, body TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS history (question TEXT, answer TEXT)')
     from knowledge import setup
+    from experience import setup as setup_experience
     setup(c)
+    setup_experience(c)
     return c
+def recorded_activity(name):
+    """Keep start and outcome in the local journal even if an operation fails."""
+    from functools import wraps
+    def decorate(fn):
+        @wraps(fn)
+        def run(*args,**kwargs):
+            from experience import journal
+            with db() as c: journal(c,name,'started')
+            try:
+                result=fn(*args,**kwargs)
+            except Exception as exc:
+                with db() as c: journal(c,name,'failed',str(exc))
+                raise
+            with db() as c:
+                detail=str(result or '')
+                state='cancelled' if 'остановлен' in detail.lower() else 'done'
+                journal(c,name,state,detail)
+            return result
+        return run
+    return decorate
+
 def extract(p):
     ext = p.suffix.lower()
     if ext == '.pdf':
@@ -41,6 +64,7 @@ def extract(p):
     if ext in {'.txt','.md','.csv','.json','.py','.html','.css','.js','.php'}:
         return p.read_text(encoding='utf-8-sig', errors='replace')
     return None
+@recorded_activity("Индексирование документов")
 def learn(report, device=False, cancelled=lambda: False):
     if device:
         from device_scan import scan_files
@@ -74,12 +98,15 @@ def learn(report, device=False, cancelled=lambda: False):
             except Exception as e:
                 errors += 1
                 report(f'{p.name}: {e}')
-    return f'Новых/изменённых: {count}; без изменений: {skipped}; ошибок: {errors}.'
+    return f'Новых/изменённых: {count}; без изменений: {skipped}; ошибок: {errors}.'+(' Сканирование остановлено.' if cancelled() else '')
+@recorded_activity("Исправление ответа")
 def correct(q, a):
     with db() as c:
         c.execute('CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)')
         c.execute('INSERT OR REPLACE INTO corrections VALUES (?,?)',(q.strip().lower(),a.strip()))
+    return 'Исправлено: '+q
 
+@recorded_activity("Обучение нейросетей")
 def train(report, cancelled=lambda:False, only_changed=False):
     from neural_model import train_models, STARTER
     from training_backend import train_words
@@ -115,17 +142,56 @@ def answer(q, previous="", online=False, details=False):
     from web_search import query_from, search
     from knowledge import cache
     from neural_model import NeuralRanker
+    from experience import begin_question,finish_question,memory_command,repair_context,recalled_answer,recent_questions
+    from repair_guide import reply as repair_reply
+    # Commit the question immediately: even an interruption or an exception
+    # leaves a recoverable record. Archive records are distinct from facts.
     with db() as c:
-        query=query_from(q)
-        result=respond(q,c,DATA,previous) if query is None else 'Для поиска включи сеть.'
-        candidate=""; sources=[]
-        if online and (query is not None or result.startswith('Не нашёл достаточно')):
-            result,candidate,sources,records=search(q if query is None else query,NeuralRanker(DATA/"ranker.npz"))
-            if records:cache(c,q,records)
-        elif query is None and not result.startswith(('Не нашёл достаточно','Уточни,','Сохранил')):
-            candidate=result
-        c.execute('INSERT INTO history VALUES (?,?)',(q,result))
-        return (result,candidate,sources) if details else result
+        ident=begin_question(c,q)
+        if not previous:
+            prior=recent_questions(c,exclude=ident,limit=1)
+            previous=prior[0][1] if prior else ""
+    try:
+        with db() as c:
+            result=memory_command(c,q,exclude=ident)
+            candidate=""; sources=[]; origin="memory"
+            if result is None:
+                query=query_from(q)
+                result=respond(q,c,DATA,previous) if query is None else 'Для поиска включи сеть.'
+                unknown=result.startswith('Не нашёл достаточно')
+                origin="documents" if result.startswith('В изученных материалах:') else "local"
+                guide=repair_reply(q) if query is None and unknown else None
+                past=repair_context(c,q) if query is None else None
+                if unknown and (guide or past):
+                    result="\n\n".join(x for x in (guide,past) if x)
+                    origin="repair"
+                elif online and (query is not None or unknown):
+                    result,candidate,sources,records=search(q if query is None else query,NeuralRanker(DATA/"ranker.npz"))
+                    if records:cache(c,q,records)
+                    origin="web" if candidate else "web_failed"
+                    if not candidate:
+                        recalled=recalled_answer(c,q,exclude=ident)
+                        if recalled:
+                            result+="\n\n"+recalled
+                            origin="recall"
+                elif unknown or query is not None:
+                    recalled=recalled_answer(c,q,exclude=ident)
+                    if recalled:
+                        result=recalled
+                        origin="recall"
+                elif query is None and not result.startswith(('Уточни,','Сохранил')):
+                    candidate=result
+                    if past:result+="\n\n"+past
+            finish_question(c,ident,result,origin)
+            return (result,candidate,sources) if details else result
+    except Exception as exc:
+        with db() as c:
+            finish_question(c,ident,"Ошибка обработки: "+str(exc),"error",state="failed")
+        raise
+
+def record_repair(symptom,device,action,outcome):
+    from experience import add_repair
+    with db() as c:return add_repair(c,symptom,device,action,outcome)
 
 def knowledge_report():
     from knowledge import stats
@@ -142,7 +208,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 1.0 Alpha — локальная нейросеть')
+    root.title('MyAI 1.1 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -255,6 +321,7 @@ def main():
         if stop_scan.is_set(): return 'Обучение остановлено.'
         report('Обучаю собственные нейросети…')
         return train(report,stop_scan.is_set)
+    @recorded_activity('Диагностика устройства и самообучение')
     def device_cycle():
         with db() as c:
             info=f'Операционная система: {platform.system()} {platform.release()}\nАрхитектура: {platform.machine()}\nПроцессор: {platform.processor() or "Не определён"}\nЛогических процессоров: {os.cpu_count()}'
@@ -360,8 +427,10 @@ def main():
             return
         if messagebox.askyesno('Подтверждение знания','Ты проверил ответ и хочешь использовать его для дальнейшего обучения?'):
             from knowledge import approve
+            from experience import journal
             with db() as c:
                 approve(c,last_question,last_candidate,last_sources)
+                journal(c,'Подтверждение знания','done',last_question)
             log('Знание сохранено. Нажми «Тренировать нейросеть», чтобы обучиться на нём.','status')
     approvebtn=ttk.Button(actions,text='Подтвердить знание',command=approve_answer)
     approvebtn.pack(side='left',padx=5)
@@ -374,10 +443,32 @@ def main():
         launch('Генерирую экспериментальный текст…',generate,lambda a:(log('Эксперимент (не фактологический ответ): '+a,'status'),status.set('Готов к работе')))
     genbtn=ttk.Button(actions,text='Тест модели',command=experimental)
     genbtn.pack(side='left',padx=5)
+    def repair_entry():
+        if busy:return
+        symptom=simpledialog.askstring('Опыт ремонта','Какая была неисправность?',initialvalue=last_question or '',parent=root)
+        if not symptom or not symptom.strip():return
+        device=simpledialog.askstring('Опыт ремонта','Устройство и модель (можно оставить пустым):',parent=root)
+        if device is None:return
+        action=simpledialog.askstring('Опыт ремонта','Что было сделано?',parent=root)
+        if not action or not action.strip():return
+        result=simpledialog.askstring('Опыт ремонта','Результат: помогло, не помогло или неизвестно',parent=root)
+        if result is None:return
+        outcome={'помогло':'fixed','не помогло':'failed','неизвестно':'unknown'}.get(result.strip().lower())
+        if not outcome:
+            messagebox.showwarning('Опыт ремонта','Укажи: помогло, не помогло или неизвестно.')
+            return
+        try:
+            ident=record_repair(symptom,device,action,outcome)
+        except Exception as exc:
+            messagebox.showerror('Опыт ремонта',str(exc))
+            return
+        log(f'Опыт ремонта №{ident} сохранён. Теперь его можно использовать при похожей проблеме.','status')
+    repairbtn=ttk.Button(actions,text='Опыт ремонта',command=repair_entry)
+    repairbtn.pack(side='left',padx=3)
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.0 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.1 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -399,7 +490,7 @@ def main():
             close()
     updatebtn=ttk.Button(footer,text='Обновить',command=update_app)
     updatebtn.pack(side='right')
-    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn)
+    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn)
     def buttons_state(state):
         for b in activebuttons: b.configure(state=state)
     def close():
@@ -411,7 +502,7 @@ def main():
         closing=True
         root.destroy()
     root.protocol('WM_DELETE_WINDOW',close)
-    log('Готов. Добавь учебные материалы и нажми «Обучиться». Нейросети обучаются с нуля. Включи сеть для поисковых ответов. Подтверждай только проверенные сведения. Генерация экспериментальная.','status')
+    log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта».','status')
     try:
         with db() as c:
             recent=c.execute('SELECT question,answer FROM history ORDER BY rowid DESC LIMIT 10').fetchall()

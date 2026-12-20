@@ -144,7 +144,7 @@ def build(launch=False):
     say("Installing build dependencies...")
     run([py,"-m","pip","install","-r","requirements-desktop.txt"])
     say("Testing neural network before building...")
-    run([py,"-m","unittest","-v","test_neural_model","test_maintenance","test_v1"])
+    run([py,"-m","unittest","-v","test_neural_model","test_maintenance","test_v1","test_experience"])
     # A unique staging directory prevents accidentally copying an old dist EXE.
     stage=ROOT/"build"/("release-"+str(time.time_ns()))
     dist=stage/"dist"

@@ -3,7 +3,7 @@ import re
 from difflib import SequenceMatcher
 from collections import Counter
 
-STOP = set("что как где когда кто какой какая какие каких чем это ты вы мне пожалуйста расскажи скажи про о об в на и для из по у с ли же он она они его ее их а то какое каком каких находится быть есть был была будет такое такой сколько можешь информация узнать объясни подробно".split())
+STOP = set("что как где когда кто какой какая какие каких чем почему зачем значит можно нужно знаешь это ты вы мне пожалуйста расскажи скажи про о об в на и для из по у с ли же он она они его ее их а то какое каком каких находится быть есть был была будет такое такой сколько можешь информация узнать объясни подробно".split())
 
 def normalize(text):
     return " ".join(re.findall(r"[а-яa-z0-9]+", text.lower().replace("ё","е")))
@@ -31,7 +31,7 @@ def overlap(query, candidate):
 def split_sentences(body):
     for line in re.split(r"\n+|(?<=[.!?])\s+(?=[А-ЯA-ZЁ0-9«])",body):
         line=re.sub(r"\[\d+\]", "", line).strip()
-        if 20<=len(line)<=800 and len(terms(line))>=2:
+        if 10<=len(line)<=800 and len(terms(line))>=2:
             yield line
 
 def compose(question, records, ranker=None, limit=3):

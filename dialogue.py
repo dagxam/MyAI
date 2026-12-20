@@ -49,7 +49,8 @@ def respond(q,c,data,previous=""):
     if key.startswith(("а когда","а где","а почему","а сколько","а что","а как","а какой","а какая")) and previous:
         query=previous+" "+q
     if not terms(query): return "Уточни, пожалуйста, о чём вопрос."
-    records=((path,"",body) for path,body in c.execute("SELECT path,body FROM documents"))
+    from pathlib import PureWindowsPath
+    records=((path,PureWindowsPath(path).stem,body) for path,body in c.execute("SELECT path,body FROM documents"))
     ranker=NeuralRanker(data/"ranker.npz")
     selected=compose(query,records,ranker)
     if not selected:
