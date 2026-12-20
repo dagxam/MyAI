@@ -26,6 +26,13 @@ jobs:
         run: |
           $manifest = Get-Content MyAI-build.json -Raw | ConvertFrom-Json
           Compress-Archive -Path MyAI.exe,MyAI-build.json,$manifest.runtime -DestinationPath MyAI-Windows.zip
+      - name: Save downloadable Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyAI-Windows
+          path: MyAI-Windows.zip
+          if-no-files-found: error
+          retention-days: 30
       - name: Publish
         shell: pwsh
         env:
