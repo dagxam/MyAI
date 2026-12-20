@@ -51,14 +51,24 @@ def learn(report):
                 errors += 1
                 report(f'{p.name}: {e}')
     return f'Обработано: {count}. Ошибок: {errors}.'
+def correct(q, a):
+    with db() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)')
+        c.execute('INSERT OR REPLACE INTO corrections VALUES (?,?)',(q.strip().lower(),a.strip()))
+
 def answer(q):
-    import re
-    words = set(re.findall(r'\w{3,}', q.lower()))
+    from neural_core import features, similarity
+    words = features(q)
     best = (0,'')
     with db() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)')
+        saved = c.execute('SELECT answer FROM corrections WHERE question=?',(q.strip().lower(),)).fetchone()
+        if saved:
+            c.execute('INSERT INTO history VALUES (?,?)',(q,saved[0]))
+            return saved[0]
         for path, body in c.execute('SELECT path, body FROM documents'):
             for line in body.splitlines():
-                score = len(words & set(re.findall(r'\w{3,}',line.lower())))
+                score = similarity(words, features(line))
                 if score > best[0]:
                     best = (score, f'{line[:1800]}\nИсточник: {path}')
         result = best[1] or 'В базе знаний пока нет подходящего материала.'
@@ -66,7 +76,7 @@ def answer(q):
     return result
 def main():
     root = tk.Tk()
-    root.title('MyAI 0.2 — локальная база знаний')
+    root.title('MyAI 0.3 — локальная база знаний')
     root.geometry('1050x720')
     root.minsize(720,420)
     root.configure(bg='#111827')
@@ -76,7 +86,7 @@ def main():
     style.configure('TFrame', background='#111827')
     style.configure('TLabel', background='#111827', foreground='#cbd5e1')
     style.map('TButton', background=[('active','#37547a')])
-    tk.Label(root,text='MyAI  /  0.2 ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
+    tk.Label(root,text='MyAI  /  0.3 ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
     bar = ttk.Frame(root)
     bar.pack(fill='x',padx=24)
     status = tk.StringVar(value='Готов к работе')
@@ -108,13 +118,27 @@ def main():
     chat.pack(fill='both',expand=True,padx=24,pady=16)
     entry=ttk.Entry(bottom,font=('Segoe UI',12))
     entry.pack(side='left',fill='x',expand=True)
+    last_question = None
+    last_answer = ''
     def send(event=None):
+        nonlocal last_question, last_answer
         q=entry.get().strip()
         if q:
             entry.delete(0,'end')
             log('Вы: '+q)
-            log('MyAI: '+answer(q))
+            last_question = q
+            last_answer = answer(q)
+            log('MyAI: '+last_answer)
     ttk.Button(bottom,text='Отправить',command=send).pack(side='right',padx=8)
+    def edit_answer():
+        from tkinter import simpledialog
+        if not last_question:
+            return
+        a = simpledialog.askstring('Обучение на исправлении','Правильный ответ:',parent=root)
+        if a and a.strip():
+            correct(last_question,a)
+            log('Исправление сохранено: '+a)
+    ttk.Button(bottom,text='Исправить',command=edit_answer).pack(side='right')
     entry.bind('<Return>',send)
     auto = tk.BooleanVar(value=False)
     busy = False
