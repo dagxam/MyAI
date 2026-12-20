@@ -37,16 +37,25 @@ def extract(p):
     if ext in {'.txt','.md','.csv','.json','.py','.html','.css','.js','.php'}:
         return p.read_text(encoding='utf-8-sig', errors='replace')
     return None
-def learn(report):
+def learn(report, device=False, cancelled=lambda: False):
+    if device:
+        from device_scan import scan_files
+        paths = scan_files(EDU, ROOT, cancelled)
+    else:
+        paths = EDU.rglob('*')
     count = errors = 0
     with db() as c:
-        for p in EDU.rglob('*'):
-            if not p.is_file() or p.is_symlink() or not p.resolve().is_relative_to(EDU.resolve()):
+        for p in paths:
+            if cancelled():
+                break
+            if not p.is_file() or p.is_symlink() or (not device and not p.resolve().is_relative_to(EDU.resolve())):
                 continue
             try:
+                if p.stat().st_size > 20 * 1024 * 1024:
+                    continue
                 body = extract(p)
                 if body is not None and body.strip():
-                    c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)', (str(p.relative_to(EDU)),body))
+                    c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)', (str(p.relative_to(EDU)) if p.is_relative_to(EDU) else str(p),body))
                     count += 1
             except Exception as e:
                 errors += 1
@@ -77,7 +86,7 @@ def answer(q):
     return result
 def main():
     root = tk.Tk()
-    root.title('MyAI 0.4 — локальная база знаний')
+    root.title('MyAI 0.5 — локальная база знаний')
     root.geometry('1050x720')
     root.minsize(720,420)
     root.configure(bg='#111827')
@@ -87,7 +96,7 @@ def main():
     style.configure('TFrame', background='#111827')
     style.configure('TLabel', background='#111827', foreground='#cbd5e1')
     style.map('TButton', background=[('active','#37547a')])
-    tk.Label(root,text='MyAI  /  0.4 ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
+    tk.Label(root,text='MyAI  /  0.5 ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
     bar = ttk.Frame(root)
     bar.pack(fill='x',padx=24)
     status = tk.StringVar(value='Готов к работе')
@@ -159,17 +168,29 @@ def main():
     entry.bind('<Return>',send)
     auto = tk.BooleanVar(value=False)
     busy = False
+    stop_scan = threading.Event()
+    def toggle_auto():
+        from tkinter import messagebox
+        if auto.get():
+            if not messagebox.askyesno('Самообучение','Разрешить локальное чтение документов на доступных фиксированных дисках? Содержимое будет сохранено в локальной базе MyAI.'):
+                auto.set(False)
+                return
+            stop_scan.clear()
+            scan_auto()
+        else:
+            stop_scan.set()
     def scan_auto():
         nonlocal busy
         if not auto.get() or busy:
             return
         busy = True
+        status.set('Изучаю устройство...')
         def worker():
             try:
                 with db() as c:
                     info = f'Операционная система: {platform.system()} {platform.release()}\nАрхитектура: {platform.machine()}\nПроцессор: {platform.processor() or "Не определён"}\nЛогических процессоров: {os.cpu_count()}'
                     c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)', ('Характеристики устройства',info))
-                result = learn(lambda s: None)
+                result = learn(lambda s: None, device=True, cancelled=stop_scan.is_set)
             except Exception as e:
                 result = str(e)
             root.after(0, done_auto, result)
@@ -179,9 +200,9 @@ def main():
         busy = False
         status.set(result)
         if auto.get():
-            root.after(30000, scan_auto)
-    ttk.Checkbutton(bar,text='Самообучение',variable=auto,command=scan_auto).pack(side='left',padx=8)
-    log('Локальная база знаний. Самообучение обновляет папку education и сведения об устройстве. Нейросеть и голос пока не подключены.')
+            root.after(300000, scan_auto)
+    ttk.Checkbutton(bar,text='Самообучение',variable=auto,command=toggle_auto).pack(side='left',padx=8)
+    log('Локальная база знаний. Самообучение изучает разрешённые документы на фиксированных дисках и сведения об устройстве. Нейросеть и голос пока не подключены.')
     root.mainloop()
 if __name__ == '__main__':
     main()
