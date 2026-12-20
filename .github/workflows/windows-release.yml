@@ -1,0 +1,32 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: myai-windows-release
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and test
+        run: python maintenance.py build
+      - name: Package verified runtime
+        shell: pwsh
+        run: |
+          $manifest = Get-Content MyAI-build.json -Raw | ConvertFrom-Json
+          Compress-Archive -Path MyAI.exe,MyAI-build.json,$manifest.runtime -DestinationPath MyAI-Windows.zip
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "windows-${{ github.run_id }}-${{ github.run_attempt }}"
+          gh release create $tag MyAI-Windows.zip --target "${{ github.sha }}" --title "MyAI Windows ${{ github.run_number }}" --notes "Verified Windows build" --latest

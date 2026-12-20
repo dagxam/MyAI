@@ -155,6 +155,9 @@ def update(expected=None):
             raise RuntimeError("GitHub main changed during download. Retry.")
         env=os.environ.copy()
         env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+        env["MYAI_BUILD_VENV"]=str(ROOT/".venv")
+        env["PIP_CACHE_DIR"]=str(ROOT/"build"/"pip-cache")
+        env["PIP_DEFAULT_TIMEOUT"]="180"
         say("Building verified source in an isolated folder...")
         code=subprocess.call([sys.executable,str(source/"maintenance.py"),"build","--expected-commit",expected],cwd=source,env=env)
         child_log=source/"logs"/"update.log"
@@ -215,7 +218,7 @@ def build(launch=False,expected=None):
     for name in ("desktop.py","neural_model.py","requirements-desktop.txt"):
         if not (ROOT/name).is_file():
             raise RuntimeError(f"{name} missing. Pull the latest source first.")
-    venv=ROOT/".venv"
+    venv=Path(os.environ.get("MYAI_BUILD_VENV",str(ROOT/".venv")))
     py=venv/"Scripts"/"python.exe"
     if not usable_python(py):
         say("Creating virtual environment...")

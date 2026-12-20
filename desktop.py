@@ -365,7 +365,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 2.1 Alpha — локальная нейросеть')
+    root.title('MyAI 2.2 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -797,11 +797,24 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 2.1 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.2 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
             messagebox.showinfo('Обновление','Дождись завершения обучения или останови его.')
+            return
+        if getattr(sys,"frozen",False) and messagebox.askyesno("GitHub","Скачать готовое обновление без Python и Git?"):
+            from tkinter import simpledialog
+            from release_update import download
+            from portable_update import start_helper
+            token=simpledialog.askstring("GitHub","Токен доступа к закрытому MyAI (Contents: Read). Не сохраняется.",show="*",parent=root)
+            if token is None:return
+            def ready(stage):
+                try:start_helper(stage,ROOT)
+                except Exception as exc:
+                    messagebox.showerror("Обновление",str(exc));return
+                close()
+            launch("Загружаю готовую сборку GitHub…",lambda:download(ROOT,token),ready)
             return
         if getattr(sys,"frozen",False):
             choice=messagebox.askyesnocancel("Обновить эту копию MyAI",
