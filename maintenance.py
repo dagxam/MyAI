@@ -139,34 +139,37 @@ def verify_checkout(git,expected):
     say("Verified source commit: "+expected)
 
 def update(expected=None):
+    """Build from a clean GitHub checkout, never merge into user files."""
     git=find_git()
     say(f"Git found: {git}")
-    top=Path(capture([git,"rev-parse","--show-toplevel"])).resolve()
-    if top != ROOT:
-        raise RuntimeError("Run the updater from the root of your MyAI repository, next to MyAI.exe.")
-    origin=capture([git,"remote","get-url","origin"]).lower().rstrip("/")
-    if origin.endswith(".git"): origin=origin[:-4]
-    if origin not in {"https://github.com/dagxam/myai","git@github.com:dagxam/myai","ssh://git@github.com/dagxam/myai"}:
-        raise RuntimeError("Unexpected Git origin. Update cancelled to protect this folder.")
-    if capture([git,"symbolic-ref","--short","HEAD"])!="main":
-        raise RuntimeError("Select the main branch in GitHub Desktop and try again.")
     expected=expected_revision(git,expected)
     say("Expected GitHub commit: "+expected)
-    say("Fetching main from GitHub...")
-    run([git,"-c","http.sslVerify=true","-c","fetch.fsckObjects=true","fetch","--no-tags",CANONICAL_REMOTE,"refs/heads/main"])
-    if capture([git,"rev-parse","FETCH_HEAD"])!=expected:
-        raise RuntimeError("GitHub main changed during fetch, or commit mismatched. Retry; no files merged.")
-    fast_forward(git)
-    if capture([git,"rev-parse","HEAD"])!=capture([git,"rev-parse","FETCH_HEAD"]):
-        raise RuntimeError("Local main differs from GitHub. Resolve local commits first; no files were reset.")
-    verify_checkout(git,expected)
-    # Use the NEW maintenance implementation after fast-forward, not the
-    # script loaded before the update.
-    script=ROOT/"maintenance.py"
-    if not script.is_file():
-        raise RuntimeError("Updated maintenance.py missing; pull the latest files.")
-    code=subprocess.call([sys.executable,str(script),"build","--launch","--append-log","--expected-commit",expected],cwd=ROOT)
-    if code: raise RuntimeError(f"Build failed (exit {code}). See logs\\update.log.")
+    import tempfile
+    parent=ROOT/"build"
+    parent.mkdir(exist_ok=True)
+    stage=Path(tempfile.mkdtemp(prefix="github-update-",dir=parent))
+    source=stage/"source"
+    try:
+        run([git,"-c","http.sslVerify=true","-c","fetch.fsckObjects=true","clone","--depth","1","--branch","main","--single-branch",CANONICAL_REMOTE,source])
+        if capture([git,"-C",source,"rev-parse","HEAD"])!=expected:
+            raise RuntimeError("GitHub main changed during download. Retry.")
+        env=os.environ.copy()
+        env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+        say("Building verified source in an isolated folder...")
+        code=subprocess.call([sys.executable,str(source/"maintenance.py"),"build","--expected-commit",expected],cwd=source,env=env)
+        child_log=source/"logs"/"update.log"
+        if child_log.is_file():say(child_log.read_text(encoding="utf-8",errors="replace"))
+        if code:raise RuntimeError("Isolated build failed; existing installation retained.")
+        # Load the verified installer from the downloaded checkout.
+        sys.path.insert(0,str(source))
+        from portable_update import prepare,install
+        pending=prepare(source,ROOT)
+        install(pending,ROOT,replace_exe)
+        shutil.rmtree(pending,ignore_errors=True)
+        say("Installed GitHub commit: "+expected)
+        subprocess.Popen([str(ROOT/"MyAI.exe")],cwd=ROOT,env=env)
+    finally:
+        shutil.rmtree(stage,ignore_errors=True)
 
 def usable_python(path):
     if not path.is_file(): return False

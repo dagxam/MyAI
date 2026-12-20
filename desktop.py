@@ -365,7 +365,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 2.0 Alpha — локальная нейросеть')
+    root.title('MyAI 2.1 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -797,7 +797,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 2.0 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.1 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -833,7 +833,7 @@ def _main():
         command=[str(python)] if python.is_file() else ([shutil.which("py.exe"),"-3"] if shutil.which("py.exe") else [shutil.which("python.exe") or ""])
         if not command[0]:
             messagebox.showerror("Обновление","Для сборки обновления нужен Python 3.11–3.14.");return
-        if messagebox.askyesno("Обновление","Проверить ожидаемый коммит GitHub, закрыть MyAI и собрать обновление?"):
+        if messagebox.askyesno("Обновление","Загрузить чистую копию из GitHub, проверить коммит и собрать обновление без изменения личных файлов?"):
             try:
                 env=os.environ.copy()
                 env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
