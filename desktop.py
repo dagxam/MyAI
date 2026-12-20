@@ -1,4 +1,6 @@
 import os
+import platform
+import time
 import sqlite3
 import threading
 import tkinter as tk
@@ -64,13 +66,17 @@ def answer(q):
     return result
 def main():
     root = tk.Tk()
-    root.title('MyAI 0.1 — локальная база знаний')
-    root.geometry('1000x650')
+    root.title('MyAI 0.2 — локальная база знаний')
+    root.geometry('1050x720')
+    root.minsize(720,420)
     root.configure(bg='#111827')
     style = ttk.Style(root)
     style.theme_use('clam')
-    style.configure('TButton', padding=10)
-    tk.Label(root,text='MyAI  /  ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
+    style.configure('TButton', padding=10, background='#26364d', foreground='white', font=('Segoe UI',10))
+    style.configure('TFrame', background='#111827')
+    style.configure('TLabel', background='#111827', foreground='#cbd5e1')
+    style.map('TButton', background=[('active','#37547a')])
+    tk.Label(root,text='MyAI  /  0.2 ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
     bar = ttk.Frame(root)
     bar.pack(fill='x',padx=24)
     status = tk.StringVar(value='Готов к работе')
@@ -97,9 +103,9 @@ def main():
     button.pack(side='left')
     ttk.Button(bar,text='Открыть папку обучения',command=lambda:os.startfile(EDU)).pack(side='left',padx=8)
     ttk.Label(bar,textvariable=status).pack(side='left',padx=8)
-    chat.pack(fill='both',expand=True,padx=24,pady=16)
     bottom=ttk.Frame(root)
-    bottom.pack(fill='x',padx=24,pady=(0,20))
+    bottom.pack(side='bottom',fill='x',padx=24,pady=(0,20))
+    chat.pack(fill='both',expand=True,padx=24,pady=16)
     entry=ttk.Entry(bottom,font=('Segoe UI',12))
     entry.pack(side='left',fill='x',expand=True)
     def send(event=None):
@@ -110,7 +116,31 @@ def main():
             log('MyAI: '+answer(q))
     ttk.Button(bottom,text='Отправить',command=send).pack(side='right',padx=8)
     entry.bind('<Return>',send)
-    log('Локальный поиск по документам. Нейросеть и голос пока не подключены.')
+    auto = tk.BooleanVar(value=False)
+    busy = False
+    def scan_auto():
+        nonlocal busy
+        if not auto.get() or busy:
+            return
+        busy = True
+        def worker():
+            try:
+                with db() as c:
+                    info = f'Операционная система: {platform.system()} {platform.release()}\nАрхитектура: {platform.machine()}\nПроцессор: {platform.processor() or "Не определён"}\nЛогических процессоров: {os.cpu_count()}'
+                    c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)', ('Характеристики устройства',info))
+                result = learn(lambda s: None)
+            except Exception as e:
+                result = str(e)
+            root.after(0, done_auto, result)
+        threading.Thread(target=worker,daemon=True).start()
+    def done_auto(result):
+        nonlocal busy
+        busy = False
+        status.set(result)
+        if auto.get():
+            root.after(30000, scan_auto)
+    ttk.Checkbutton(bar,text='Самообучение',variable=auto,command=scan_auto).pack(side='left',padx=8)
+    log('Локальная база знаний. Самообучение обновляет папку education и сведения об устройстве. Нейросеть и голос пока не подключены.')
     root.mainloop()
 if __name__ == '__main__':
     main()
