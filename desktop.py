@@ -219,6 +219,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
         if not previous:
             prior=recent_questions(c,exclude=ident,limit=1)
             previous=prior[0][1] if prior else ""
+    learned=0
     try:
         if transfer_request(q)[0]:
             result="Я могу перенести всю установку на другой диск. В окне MyAI нажми «Перенести MyAI» и выбери папку назначения."
@@ -287,6 +288,8 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                 elif online and (query is not None or unknown):
                     result,candidate,sources,records=search(q if query is None else query,NeuralRanker(DATA/"ranker.npz"))
                     if records:cache(c,q,records)
+                    from learning_loop import learn_from_search
+                    learned=learn_from_search(c,q if query is None else query,records,candidate)
                     origin="web" if candidate else "web_failed"
                     if not candidate:
                         recalled=recalled_answer(c,q,exclude=ident)
@@ -301,8 +304,18 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                 elif query is None and not context_topic and origin != 'recall' and not result.startswith(('Уточни,','Сохранил')):
                     candidate=result
                     if past:result+="\n\n"+past
+            if result.startswith('Не нашёл достаточно'):
+                from learning_loop import next_step
+                result=next_step(q,online,previous)
             finish_question(c,ident,result,origin)
-            return (result,candidate,sources) if details else result
+        if learned and not cancelled():
+            report('Сохранил новые учебные материалы. Обновляю модели…')
+            try:
+                train(report,cancelled,only_changed=True)
+                result+='\n\nНовые материалы сохранены для дальнейшего обучения. Они не считаются подтверждёнными фактами.'
+            except Exception as exc:
+                result+='\n\nМатериалы сохранены; тренировка не завершена: '+str(exc)
+        return (result,candidate,sources) if details else result
     except Exception as exc:
         with db() as c:
             finish_question(c,ident,"Ошибка обработки: "+str(exc),"error",state="failed")
@@ -352,7 +365,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 1.9 Alpha — локальная нейросеть')
+    root.title('MyAI 2.0 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -784,7 +797,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.9 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.0 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
