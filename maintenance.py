@@ -1,0 +1,193 @@
+"""MyAI Windows maintenance: safe fast-forward and staged EXE build."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+
+ROOT = Path.cwd().resolve()
+LOG = ROOT / "logs" / "update.log"
+
+def say(message):
+    print(message, flush=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(str(message) + "\n")
+
+def run(args, *, check=True):
+    say("Running: " + subprocess.list2cmdline([str(x) for x in args]))
+    # Preserve the console for Git Credential Manager prompts; log all output.
+    with LOG.open("ab") as log:
+        proc = subprocess.Popen([str(x) for x in args], cwd=ROOT, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        for line in iter(proc.stdout.readline, b""):
+            log.write(line); log.flush()
+            print(line.decode("utf-8", errors="replace").rstrip(), flush=True)
+        proc.stdout.close()
+        code = proc.wait()
+    if check and code:
+        raise RuntimeError(f"Command failed (exit {code}). See logs\\update.log.")
+    return code
+
+def capture(args):
+    p = subprocess.run([str(x) for x in args], cwd=ROOT, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=30)
+    if p.returncode:
+        raise RuntimeError("Git repository check failed. Open the actual MyAI project folder.")
+    return p.stdout.strip()
+
+def find_git():
+    candidates = []
+    git = shutil.which("git.exe") or shutil.which("git")
+    if git: candidates.append(Path(git))
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        if os.environ.get(key):
+            root=Path(os.environ[key])
+            candidates.extend((root/"Git"/"cmd"/"git.exe",root/"Programs"/"Git"/"cmd"/"git.exe"))
+    if os.environ.get("LOCALAPPDATA"):
+        desktop = Path(os.environ["LOCALAPPDATA"])/"GitHubDesktop"
+        for app in sorted(desktop.glob("app-*"), reverse=True):
+            candidates.extend((app/"resources"/"app"/"git"/"cmd"/"git.exe",
+                               app/"resources"/"app"/"git"/"mingw64"/"bin"/"git.exe"))
+    for candidate in candidates:
+        if candidate.is_file():
+            try:
+                if subprocess.run([str(candidate),"--version"],capture_output=True,timeout=10).returncode==0:
+                    return candidate
+            except (OSError,subprocess.TimeoutExpired):
+                continue
+    raise RuntimeError("Git not found. Install Git for Windows or use GitHub Desktop to Pull origin.")
+
+def update():
+    git=find_git()
+    say(f"Git found: {git}")
+    top=Path(capture([git,"rev-parse","--show-toplevel"])).resolve()
+    if top != ROOT:
+        raise RuntimeError("Run the updater from the root of your MyAI repository, next to MyAI.exe.")
+    origin=capture([git,"remote","get-url","origin"]).lower().rstrip("/")
+    if origin.endswith(".git"): origin=origin[:-4]
+    if origin not in {"https://github.com/dagxam/myai","git@github.com:dagxam/myai","ssh://git@github.com/dagxam/myai"}:
+        raise RuntimeError("Unexpected Git origin. Update cancelled to protect this folder.")
+    if capture([git,"symbolic-ref","--short","HEAD"])!="main":
+        raise RuntimeError("Select the main branch in GitHub Desktop and try again.")
+    # No force, no reset, no clean, no stash of local files.
+    say("Fetching main from GitHub...")
+    run([git,"fetch","origin","main"])
+    run([git,"merge","--ff-only","FETCH_HEAD"])
+    if capture([git,"rev-parse","HEAD"])!=capture([git,"rev-parse","FETCH_HEAD"]):
+        raise RuntimeError("Local main differs from GitHub. Resolve local commits first; no files were reset.")
+    say("Source revision: "+capture([git,"rev-parse","--short","HEAD"]))
+    # Use the NEW maintenance implementation after fast-forward, not the
+    # script loaded before the update.
+    script=ROOT/"maintenance.py"
+    if not script.is_file():
+        raise RuntimeError("Updated maintenance.py missing; pull the latest files.")
+    code=subprocess.call([sys.executable,str(script),"build","--launch","--append-log"],cwd=ROOT)
+    if code: raise RuntimeError(f"Build failed (exit {code}). See logs\\update.log.")
+
+def usable_python(path):
+    if not path.is_file(): return False
+    try:
+        return subprocess.run([str(path),"-c","import sys; assert sys.version_info >= (3,10)"],
+                              capture_output=True,timeout=15).returncode==0
+    except (OSError,subprocess.TimeoutExpired): return False
+
+def hash_file(path):
+    h=hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""): h.update(chunk)
+    return h.hexdigest()
+
+def replace_exe(staged, target, timeout=60):
+    # Copy to a same-volume staging path, leaving the installed EXE untouched.
+    pending=target.with_name("MyAI.next.exe")
+    shutil.copy2(staged,pending)
+    digest=hash_file(staged)
+    if hash_file(pending)!=digest:
+        raise RuntimeError("Staged EXE verification failed.")
+    backup=ROOT/"local_data"/"update_backup"/"MyAI.exe"
+    backup.parent.mkdir(parents=True,exist_ok=True)
+    backed_up=False
+    for n in range(timeout+1):
+        try:
+            if target.exists() and not backed_up:
+                shutil.copy2(target,backup)
+                backed_up=True
+            os.replace(pending,target)
+            break
+        except PermissionError:
+            if n==timeout:
+                raise RuntimeError("MyAI.exe is still locked. Close every MyAI window and run the updater again.")
+            if n%10==0: say("Waiting for the previous EXE to close...")
+            time.sleep(1)
+    if hash_file(target)!=digest:
+        raise RuntimeError("Installed EXE verification failed. Previous copy is in local_data/update_backup.")
+    say("Installed EXE SHA256: "+digest)
+
+def build(launch=False):
+    for name in ("desktop.py","neural_model.py","requirements-desktop.txt"):
+        if not (ROOT/name).is_file():
+            raise RuntimeError(f"{name} missing. Pull the latest source first.")
+    venv=ROOT/".venv"
+    py=venv/"Scripts"/"python.exe"
+    if not usable_python(py):
+        say("Creating virtual environment...")
+        run([sys.executable,"-m","venv",str(venv)])
+    if not usable_python(py):
+        raise RuntimeError("Python virtual environment failed. Install a supported 64-bit Python.")
+    say("Installing build dependencies...")
+    run([py,"-m","pip","install","-r","requirements-desktop.txt"])
+    say("Testing neural network before building...")
+    run([py,"-m","unittest","-v","test_neural_model","test_maintenance"])
+    # A unique staging directory prevents accidentally copying an old dist EXE.
+    stage=ROOT/"build"/("release-"+str(time.time_ns()))
+    dist=stage/"dist"
+    stage.mkdir(parents=True)
+    say("Building a fresh MyAI.exe. This may take several minutes.")
+    run([py,"-m","PyInstaller","--noconfirm","--clean","--onefile","--windowed",
+         "--name","MyAI","--distpath",dist,"--workpath",stage/"work","--specpath",stage,
+         str(ROOT/"desktop.py")])
+    exe=dist/"MyAI.exe"
+    if not exe.is_file() or exe.stat().st_size==0:
+        raise RuntimeError("PyInstaller didn't produce a new executable.")
+    say("Checking the new executable...")
+    p=subprocess.run([str(exe),"--self-test"],cwd=dist,timeout=180)
+    if p.returncode:
+        detail=dist/"self_test.log"
+        if detail.is_file(): say(detail.read_text(encoding="utf-8",errors="replace"))
+        raise RuntimeError(f"New EXE self-test failed (exit {p.returncode}). Old EXE kept.")
+    target=ROOT/"MyAI.exe"
+    replace_exe(exe,target)
+    say("Build complete: "+str(target))
+    # Only remove files made in this staging folder.
+    shutil.rmtree(stage,ignore_errors=True)
+    if launch:
+        env=os.environ.copy()
+        env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+        subprocess.Popen([str(target)],cwd=ROOT,env=env)
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("action",choices=("build","update"))
+    parser.add_argument("--launch",action="store_true")
+    parser.add_argument("--append-log",action="store_true")
+    args=parser.parse_args()
+    LOG.parent.mkdir(parents=True,exist_ok=True)
+    if not args.append_log: LOG.write_text("",encoding="utf-8")
+    say("MyAI maintenance | "+time.strftime("%Y-%m-%d %H:%M:%S"))
+    try:
+        if args.action=="update": update()
+        else: build(args.launch)
+        return 0
+    except Exception as exc:
+        say("ERROR: "+str(exc))
+        with LOG.open("a",encoding="utf-8") as f: f.write(traceback.format_exc())
+        print("See: "+str(LOG),flush=True)
+        return 1
+
+if __name__=="__main__":
+    sys.exit(main())

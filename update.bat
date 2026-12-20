@@ -1,19 +1,30 @@
 @echo off
+setlocal
 cd /d "%~dp0"
-timeout /t 3 /nobreak >nul
-where git >nul 2>nul
-if errorlevel 1 (
-  echo Git is not installed or not on PATH. Install Git for Windows.
-  goto fail
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" -c "import sys" >nul 2>nul
+  if not errorlevel 1 goto venv
 )
-git rev-parse --is-inside-work-tree >nul 2>nul || goto fail
-git fetch origin main || goto fail
-git merge --ff-only origin/main || goto fail
-call build.bat --update
+py -3 -c "import sys" >nul 2>nul
+if not errorlevel 1 goto launcher
+python -c "import sys" >nul 2>nul
+if not errorlevel 1 goto python
+echo Python not found. Install Python and retry.
+goto fail
+:venv
+".venv\Scripts\python.exe" maintenance.py update
+goto done
+:launcher
+py -3 maintenance.py update
+goto done
+:python
+python maintenance.py update
+:done
 if errorlevel 1 goto fail
-start "" "%~dp0MyAI.exe"
 exit /b 0
 :fail
-echo Update failed. Existing data and executable were not intentionally removed.
+echo Update failed. See logs\update.log.
 pause
 exit /b 1

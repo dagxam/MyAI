@@ -126,7 +126,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 0.6 Alpha — локальная нейросеть')
+    root.title('MyAI 0.6.1 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(760,470)
     root.configure(bg='#101827')
@@ -305,7 +305,7 @@ def main():
     genbtn.pack(side='left',padx=8)
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 0.6 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 0.6.1 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=390).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -316,7 +316,12 @@ def main():
             return
         if messagebox.askyesno('Обновление','Закрыть MyAI и загрузить обновление из GitHub?'):
             try:
-                subprocess.Popen(['cmd.exe','/d','/c','update.bat'],cwd=str(ROOT),creationflags=subprocess.CREATE_NEW_CONSOLE)
+                env=os.environ.copy()
+                env['PYINSTALLER_RESET_ENVIRONMENT']='1'
+                if os.name=='nt' and getattr(sys,'frozen',False):
+                    import ctypes
+                    ctypes.windll.kernel32.SetDllDirectoryW(None)
+                subprocess.Popen(['cmd.exe','/d','/c','update.bat'],cwd=str(ROOT),creationflags=subprocess.CREATE_NEW_CONSOLE,env=env)
             except OSError as e:
                 messagebox.showerror('Обновление',str(e)); return
             close()
@@ -345,5 +350,31 @@ def main():
     poll()
     entry.focus_set()
     root.mainloop()
+def self_test():
+    """Noninteractive smoke test for the staged frozen executable."""
+    try:
+        import tempfile
+        import numpy
+        import pypdf
+        import docx
+        import openpyxl
+        from neural_model import NeuralRanker, TinyLanguage
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)
+            rank=NeuralRanker(path/'ranker.npz')
+            lm=TinyLanguage(path/'language.npz')
+            assert rank.w.size and lm.w.size
+        root=tk.Tk()
+        root.withdraw()
+        root.update_idletasks()
+        root.destroy()
+        return 0
+    except Exception:
+        import traceback
+        (ROOT/'self_test.log').write_text(traceback.format_exc(),encoding='utf-8')
+        return 1
+
 if __name__ == '__main__':
+    if '--self-test' in sys.argv:
+        sys.exit(self_test())
     main()
