@@ -91,6 +91,19 @@ def private_query(q):
     return bool(re.search(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|[A-Za-z]:[\\/]|(?:\+?\d[\s().-]*){10,}|\b(?:пароль|паспорт|снилс|личн\w* данн\w*|мой адрес|моя фамилия)\b",q,re.I))
 
 def retrieve(query):
+    if private_query(query):return [],["Запрос с личными данными не отправлен."]
+    from topic_catalog import corrected,search_hint
+    original=corrected(query)
+    records,warnings=_retrieve_once(original)
+    if not records:
+        retry=search_hint(original)
+        if retry.casefold()!=original.casefold() and not private_query(retry):
+            more,notes=_retrieve_once(retry)
+            if more:return more,["Повторный поиск: "+retry]+notes
+            warnings+=["Повторный поиск: "+retry]+notes
+    return records,list(dict.fromkeys(warnings))
+
+def _retrieve_once(query):
     providers=[("Википедия",wikipedia),("Веб-поиск",general_web)]
     if re.search(r"\b(книг\w*|литератур\w*|автор\w*|роман\w*)\b",query,re.I):
         providers.append(("Open Library",books))

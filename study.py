@@ -11,6 +11,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor
 from reasoning import normalize,terms,overlap,compose,formatted
+from topic_catalog import DOCS,HTML_DOCS,ANIMATION_DOCS,SHORTCUT_DOCS,curriculum,corrected,guide,classify
 
 PHP_DOCS=(
     ("Первая страница на PHP","https://www.php.net/manual/ru/tutorial.firstpage.php",("php","echo")),
@@ -35,13 +36,13 @@ def request_topic(q):
     text=q.strip()
     if re.fullmatch(r"(?:обучись|научись|изучи|поучись|учись)\s*(?:в\s+)?(?:сети|интернете|интернет)?\s*[:,-]?",text,re.I):return ""
     m=re.match(r"^(?:обучись|научись|изучи|поучись|выучи|учись|обучение|изучение)\s+(?:в\s+)?(?:сети|интернете|интернет)\b\s*[:,-]?\s*(.*)$",text,re.I)
-    if not m:m=re.match(r"^(?:обучись|научись|выучи)\s+(.+)$",text,re.I)
-    if not m:m=re.match(r"^(?:изучи|обучись|научись)\s*:\s*(.*)$",text,re.I)
+    if not m:m=re.match(r"^(?:обучись|научись|выучи|изучи|поучись|учись)\s+(.+)$",text,re.I)
+    if not m:m=re.match(r"^(?:изучи|обучись|научись|выучи|учись|поучись)\s*:\s*(.*)$",text,re.I)
     if not m:return None
     topic=m[1].strip(" :,-")
     topic=re.sub(r"^(?:примеру|к примеру|например)\s+","",topic,flags=re.I)
     if normalize(topic) in {"думать","самостоятельно","сам","нейросеть","интеллект"}:return None
-    return topic
+    return corrected(topic)
 
 def php_topic(topic):
     key=normalize(topic)
@@ -76,7 +77,11 @@ class ManualParser(HTMLParser):
 
 def official_url(url):
     p=urlparse(url)
-    return p.scheme=="https" and p.hostname in {"www.php.net","php.net"} and not p.username and p.port in (None,443) and p.path.startswith("/manual/ru/")
+    if p.scheme!="https" or p.username or p.port not in (None,443):return False
+    if p.hostname in {"www.php.net","php.net"}:return p.path.startswith("/manual/ru/")
+    if p.hostname=="developer.mozilla.org":return p.path.rstrip("/") in {urlparse(d[1]).path.rstrip("/") for d in HTML_DOCS+ANIMATION_DOCS}
+    if p.hostname=="support.microsoft.com":return bool(re.fullmatch(r"/[a-z]{2}-[a-z]{2}/windows/experience/personalization/customize-the-desktop-icons-in-windows/?",p.path))
+    return False
 
 class ManualRedirect(HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -100,15 +105,16 @@ def collect(topic,report=lambda s:None,cancel=lambda:False):
     if not topic or private_query(topic):return [],["Укажи общую тему без личных данных."]
     topic=topic[:250]
     rows=[];warnings=[]
-    if php_topic(topic):
-        report("Изучаю официальное руководство PHP…")
+    materials=PHP_DOCS if php_topic(topic) else curriculum(topic)
+    if materials:
+        report("Изучаю документацию по теме…")
         with ThreadPoolExecutor(max_workers=3) as pool:
-            jobs=[(item,pool.submit(fetch_manual,item)) for item in PHP_DOCS] if not cancel() else []
+            jobs=[(item,pool.submit(fetch_manual,item)) for item in materials] if not cancel() else []
             for item,job in jobs:
                 if cancel():break
                 try:rows.append(job.result())
                 except Exception:warnings.append("Не удалось прочитать: "+item[0])
-    if not php_topic(topic) or not rows:
+    if not materials or not rows:
         if not cancel():
             report("Ищу учебные материалы в сети…")
             more,notes=retrieve(topic)
@@ -124,7 +130,7 @@ def save(c,topic,rows):
         body=str(r.get("text",""))[:60000].strip()
         kind=r.get("kind")
         if kind not in {"official","article","snippet","catalog"} or not body or not url:continue
-        if kind=="official" and url not in {d[1] for d in PHP_DOCS}:continue
+        if kind=="official" and url not in {d[1] for d in PHP_DOCS+DOCS}:continue
         if urlparse(url).scheme not in {"http","https"}:continue
         if kind in {"official","article"} and len(body)<100:continue
         if kind=="article" and terms(topic) and overlap(topic,str(r.get("title",""))+" "+body[:10000])<.2:continue
@@ -138,6 +144,9 @@ def save(c,topic,rows):
     official=set(r[0] for r in c.execute("SELECT DISTINCT url FROM study_materials WHERE kind='official'"))
     if all(item[1] in official for item in PHP_DOCS):
         c.execute("INSERT OR IGNORE INTO study_skills VALUES (?,?)",("php_page",now()))
+    for skill,docs in (("html_page",HTML_DOCS),("css_animation",ANIMATION_DOCS),("desktop_shortcut",SHORTCUT_DOCS)):
+        if all(d[1] in official for d in docs):
+            c.execute("INSERT OR IGNORE INTO study_skills VALUES (?,?)",(skill,now()))
     return full,short
 
 def ready(c,skill="php_page"):
@@ -163,7 +172,10 @@ def report_for(c,topic,warnings=()):
     rows=c.execute("SELECT title,url,kind,body FROM study_materials WHERE topic_key=? ORDER BY kind,url",(key,)).fetchall()
     full=sum(r[2] in {"official","article"} for r in rows)
     short=len(rows)-full
-    if not rows:return "Мне не удалось получить учебные материалы по этой теме. "+(" ".join(warnings) if warnings else "Попробуй позже.")
+    if not rows:
+        result="Мне не удалось получить учебные материалы по этой теме. "+(" ".join(warnings) if warnings else "Попробуй позже.")
+        example=guide(topic)
+        return result+("\n\nНо у меня есть встроенная инструкция (не результат интернет-обучения):\n"+example if example else "")
     text=f"Изучил тему «{topic}»: полных материалов — {full}, кратких поисковых выдержек — {short}."
     if not full:text="Получил только краткие поисковые сведения по теме «"+topic+"». Полные материалы недоступны."
     selected=compose(topic,[(url,title,body) for title,url,kind,body in rows if kind in {"official","article"}],limit=3)
@@ -172,6 +184,9 @@ def report_for(c,topic,warnings=()):
     if php_topic(topic):
         if ready(c):text+="\n\nТеперь доступен практический навык создания простой PHP-страницы. Напиши, например: Создай страницу на PHP «Мой сайт»."
         else:text+="\n\nДля практического навыка пока не получены все разделы руководства PHP."
+    example=guide(topic)
+    if example:text+="\n\nПрактическая инструкция из встроенного справочника:\n"+example
+    if classify(topic)=="html" and ready(c,"html_page"):text+="\n\nМогу сохранить HTML и CSS в отдельный проект: Создай страницу HTML «Мой сайт»."
     if warnings:text+="\n\n"+"\n".join(warnings)
     text+="\n\nМатериалы сохранены локально. Сведения из сети имеют источники и не считаются автоматически проверенными."
     return text

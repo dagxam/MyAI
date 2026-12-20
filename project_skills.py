@@ -7,12 +7,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 from study import ready,setup,now,PHP_DOCS
+from topic_catalog import HTML_DOCS,ANIMATION_DOCS,classify,ANIMATION_CODE
+from html import escape
 
 def requested(q):
     text=q.strip()
     return bool(re.match(r"^(?:пожалуйста\s+)?(?:создай|сделай|напиши|разработай|сгенерируй)\b",text,re.I)
-                and re.search(r"\b(?:php|пхп)\b",text,re.I)
-                and re.search(r"\b(?:страниц\w*|сайт\w*|index\.php|файл\w*)\b",text,re.I))
+                and re.search(r"\b(?:php|пхп|html|css)\b",text,re.I)
+                and re.search(r"\b(?:страниц\w*|сайт\w*|index\.php|index\.html|файл\w*|бегущ\w*|двига\w*)\b",text,re.I))
 
 def literal(text):
     # PHP single-quoted strings only interpret backslash and single quote.
@@ -65,6 +67,8 @@ p{font-size:1.12rem;line-height:1.7;color:"""+muted+""";white-space:pre-wrap;ove
 
 def create(c,root,q):
     setup(c)
+    if not re.search(r"\b(?:php|пхп)\b",q,re.I):
+        return create_html(c,root,q)
     if not ready(c):
         return "Сначала дай мне изучить PHP. Напиши «Обучись в сети: как создать страницу на PHP», а затем повтори просьбу."
     if re.search(r"\b(?:регистрац\w*|авторизац\w*|mysql|баз[аыуе] данн\w*|админк\w*|корзин\w*|оплат\w*|логин\w*|форм[аыу] обратной связи)\b",q,re.I):
@@ -93,6 +97,33 @@ def create(c,root,q):
 
 def list_projects(c,root):
     setup(c)
-    rows=c.execute("SELECT title,path,validation FROM created_projects ORDER BY id DESC LIMIT 10").fetchall()
+    rows=c.execute("SELECT title,path,validation,kind FROM created_projects ORDER BY id DESC LIMIT 10").fetchall()
     if not rows:return "У меня пока нет созданных проектов."
-    return "Вот мои проекты:\n"+"\n".join(f"• {title} — {Path(root)/path/'index.php'}\n  {validation}" for title,path,validation in rows)
+    return "Вот мои проекты:\n"+"\n".join(f"• {title} — {Path(root)/path/('index.php' if kind=='php_page' else 'index.html')}\n  {validation}" for title,path,validation,kind in rows)
+
+def create_html(c,root,q):
+    animated=classify(q)=="animation"
+    skill="css_animation" if animated else "html_page"
+    if not ready(c,skill):
+        return "Сначала напиши «Учись: "+("бегущая строка HTML CSS" if animated else "как создать страницу HTML CSS")+"» при включённой сети, затем повтори просьбу."
+    if re.search(r"\b(?:регистрац\w*|авторизац\w*|mysql|админк\w*|корзин\w*|оплат\w*|логин\w*)\b",q,re.I):
+        return "Пока могу создать простую HTML-страницу. Для серверных функций ещё нужны отдельные навыки."
+    title,body,dark=parameters(q)
+    root=Path(root).resolve()
+    projects=root/"projects"
+    if projects.is_symlink():raise ValueError("Папка projects является ссылкой.")
+    projects.mkdir(exist_ok=True)
+    if projects.resolve().parent!=root:raise ValueError("Недопустимый путь проекта.")
+    folder=Path(tempfile.mkdtemp(prefix="html-page-",dir=projects))
+    css="*{box-sizing:border-box}body{font-family:system-ui;min-height:100vh;display:grid;place-items:center;margin:0;padding:24px;background:"+("#101827;color:#f8fafc" if dark else "#f0f5fb;color:#172554")+"}main{width:min(760px,100%);padding:32px;border-radius:20px;background:"+("#1e293b" if dark else "white")+"}h1{font-size:clamp(2rem,6vw,3rem)}p{line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap}"
+    content="<h1>"+escape(title)+"</h1><p>"+escape(body)+"</p>"
+    if animated:
+        content+=ANIMATION_CODE.split("<style>")[0].replace("Бегущая строка",escape(body))
+        css+="\n"+ANIMATION_CODE.split("<style>",1)[1].split("</style>",1)[0]
+    page=folder/"index.html"
+    page.write_text('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+escape(title)+'</title><link rel="stylesheet" href="style.css"></head><body><main>'+content+'</main></body></html>',encoding="utf-8")
+    (folder/"style.css").write_text(css,encoding="utf-8")
+    validation="Созданы HTML и CSS; визуальный просмотр в браузере не выполнялся."
+    (folder/"README.txt").write_text("Открой index.html в браузере.\n"+validation+"\nИсточники:\n"+"\n".join(d[1] for d in (ANIMATION_DOCS if animated else HTML_DOCS)),encoding="utf-8")
+    c.execute("INSERT INTO created_projects(created_at,kind,title,path,validation) VALUES (?,?,?,?,?)",(now(),skill,title,str(folder.relative_to(root)),validation))
+    return f"Готово! Создал HTML-проект «{title}».\nФайл: {page}\nCSS: {folder/'style.css'}\n{validation}"

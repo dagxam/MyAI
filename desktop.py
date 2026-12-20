@@ -204,6 +204,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
     from project_skills import requested as project_requested,create as create_project,list_projects
     from portable import request as transfer_request
     from conversation import reply as conversational_reply,followup,prior_topic
+    from topic_catalog import guide as practical_guide
     # Commit the question immediately: even an interruption or an exception
     # leaves a recoverable record. Archive records are distinct from facts.
     with db() as c:
@@ -248,6 +249,10 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                     conversation=conversational_reply(c,q)
                     if conversation:
                         result=conversation;origin="conversation"
+                    if result is None:
+                        practical=practical_guide(q)
+                        if practical:
+                            result=practical;origin="practical"
                     inferred=mind_interact(c,q) if result is None else None
                     if inferred:
                         result=inferred;origin="logic"
@@ -317,7 +322,7 @@ def main():
     from tkinter import messagebox, simpledialog, filedialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 1.4 Alpha — локальная нейросеть')
+    root.title('MyAI 1.5 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -409,7 +414,7 @@ def main():
                 else:
                     value,done,error=payload
                     busy=False
-                    if training_job and not error and not stop_scan.is_set():progress.set(100)
+                    if training_job and not error and not stop_scan.is_set() and not (isinstance(value,tuple) and isinstance(value[0],str) and ('Мне не удалось получить учебные' in value[0] or 'Получил только краткие' in value[0] or 'тренировка моделей не завершена' in value[0] or 'без личных данных' in value[0])):progress.set(100)
                     buttons_state('normal')
                     if error:
                         status.set('Ошибка: '+error)
@@ -654,7 +659,7 @@ def main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.4 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.5 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:

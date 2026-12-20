@@ -40,6 +40,8 @@ def compose(question, records, ranker=None, limit=3):
     q=terms(question)
     if not q: return []
     pool=[]
+    procedural=bool(re.search(r"\bкак\s+(?:созда\w*|сдела\w*|настро\w*|откры\w*|установ\w*|исправ\w*|добав\w*|удал\w*)",normalize(question)))
+    focus=q-terms("так создать сделать настроить открыть установить исправить добавить удалить страница сайт файл программа html css windows пк компьютер")
     for source,title,body in records:
         sentences=list(split_sentences(body[:100000]))
         title_score=overlap(q,title)
@@ -51,6 +53,7 @@ def compose(question, records, ranker=None, limit=3):
             # documents cannot win just from a common grammatical word.
             contextual=title_score if title else 0
             coverage=max(own, .65*own+.35*context, .55*contextual+.45*own)
+            if procedural and focus and overlap(focus,s)<.6:continue
             if coverage>=.54 and (own>0 or contextual>=.95):
                 score=coverage+.07*own+.04*contextual
                 pool.append((score,source,s))
