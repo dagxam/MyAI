@@ -1,15 +1,16 @@
 """Bounded learning loop: research evidence, retain it, then train existing models."""
 from privacy import sensitive
 
-def learn_from_search(c, question, records, candidate):
+def learn_from_search(c, question, records, candidate, sources=None):
     # Never promote unverified web text to confirmed facts or executable skills.
     if not candidate or not records or sensitive(question):
         return 0
     from study import save
     from reasoning import normalize
-    from hashlib import sha256
     key=normalize(question)
-    rows=[r for r in records if r.get("kind")=="article" and len(r.get("text",""))>=100]
+    allowed=set(sources) if sources is not None else None
+    rows=[r for r in records if r.get("kind")=="article" and len(r.get("text",""))>=100
+          and (allowed is None or r.get("url") in allowed)]
     if not rows:
         return 0
     from study import setup

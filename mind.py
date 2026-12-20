@@ -315,13 +315,17 @@ def review(c,data,report=lambda s:None,cancel=lambda:False,limit=12):
     from dialogue import respond
     from web_search import query_from
     graph=closure(c)
-    rows=c.execute("""SELECT h.rowid,h.question FROM history h
+    from dialogue_context import setup as setup_context
+    setup_context(c)
+    rows=c.execute("""SELECT h.rowid,coalesce(nullif(d.effective_question,''),h.question) FROM history h
         LEFT JOIN dialogue_meta m ON m.history_id=h.rowid
+        LEFT JOIN dialogue_context d ON d.history_id=h.rowid
         LEFT JOIN mind_reviews r ON r.history_id=h.rowid
         WHERE (m.origin IN ('unresolved','web_failed') OR h.answer LIKE 'Не нашёл достаточно%'
                OR h.answer LIKE 'Для задачи «%мне пока не хватает знаний.%'
                OR h.answer LIKE 'Я пока не нашёл надёжного решения для задачи «%'
                OR h.answer LIKE 'Эта задача может содержать личные данные. Могу работать с ней локально,%')
+        AND coalesce(d.kind,'')!='reset'
         ORDER BY coalesce(r.checked_at,''),h.rowid DESC LIMIT ?""",(limit,)).fetchall()
     checked=found=0
     for ident,q in rows:

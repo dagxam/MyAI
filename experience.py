@@ -95,9 +95,12 @@ def recent_questions(c,exclude=0,topic="",limit=8):
 def recalled_answer(c,question,exclude=0):
     # Reuse previous source-based answers when current knowledge is missing.
     # Return only the original saved answer, never a recursively nested recall.
-    rows=c.execute("""SELECT h.rowid,h.question,h.answer,coalesce(m.created_at,''),coalesce(m.state,'legacy'),coalesce(m.origin,'')
+    from dialogue_context import setup as setup_context
+    setup_context(c)
+    rows=c.execute("""SELECT h.rowid,coalesce(nullif(d.effective_question,''),h.question),h.answer,coalesce(m.created_at,''),coalesce(m.state,'legacy'),coalesce(m.origin,'')
                       FROM history h LEFT JOIN dialogue_meta m ON m.history_id=h.rowid
-                      WHERE h.rowid<>? AND (m.origin IN ('web','documents') OR m.history_id IS NULL)
+                      LEFT JOIN dialogue_context d ON d.history_id=h.rowid
+                      WHERE h.rowid<>? AND (m.origin IN ('web','documents') OR m.history_id IS NULL) AND coalesce(d.kind,'')!='reset' 
                       ORDER BY h.rowid DESC""",(exclude,))
     for ident,q,a,date,state,origin in rows:
         from understanding import equivalent

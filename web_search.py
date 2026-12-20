@@ -4,7 +4,7 @@ Results are unverified; public article text may be retained by the learning loop
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlencode, urlparse, parse_qs, quote
+from urllib.parse import urlencode, urlparse, parse_qs, quote, urljoin
 from urllib.request import Request, urlopen
 from html.parser import HTMLParser
 from difflib import get_close_matches
@@ -95,33 +95,63 @@ class ArticleHTML(HTMLParser):
                 self.rows.append(value)
             self.active=None
 
-def public_url(url):
+def resolve_public(url):
     import socket, ipaddress
     p=urlparse(url)
     if p.scheme not in ("http","https") or not p.hostname or p.username or p.password or p.port not in (None,80,443):
-        return False
+        raise ValueError("Non-public URL")
+    port=p.port or (443 if p.scheme=="https" else 80)
+    addresses=socket.getaddrinfo(p.hostname,port,type=socket.SOCK_STREAM)
+    ips=list(dict.fromkeys(a[4][0] for a in addresses))
+    if not ips or not all(ipaddress.ip_address(a).is_global for a in ips):
+        raise ValueError("Non-public IP address")
+    return p,port,ips
+
+def public_url(url):
     try:
-        addresses=socket.getaddrinfo(p.hostname,p.port or (443 if p.scheme=="https" else 80),type=socket.SOCK_STREAM)
-        return bool(addresses) and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses)
+        resolve_public(url)
+        return True
     except (OSError,ValueError):
         return False
 
+def fetch_public_page(url):
+    """GET only, independently validate every redirect, connect to the checked
+    address rather than asking DNS a second time. No cookies or credentials.
+    """
+    import socket, ssl, http.client
+    for _ in range(4):
+        p,port,ips=resolve_public(url)
+        conn=(http.client.HTTPSConnection if p.scheme=="https" else http.client.HTTPConnection)(p.hostname,port,timeout=7)
+        sock=None
+        try:
+            sock=socket.create_connection((ips[0],port),timeout=7)
+            if p.scheme=="https":
+                sock=ssl.create_default_context().wrap_socket(sock,server_hostname=p.hostname)
+            conn.sock=sock
+            target=quote(p.path or "/",safe="/%:@!$&'()*+,;=-._~")
+            if p.query:target+="?"+quote(p.query,safe="/%:@!$&'()*+,;=-._~?")
+            conn.request("GET",target,headers={**HEADERS,"Accept":"text/html","Accept-Encoding":"identity","Connection":"close"})
+            response=conn.getresponse()
+            if response.status in (301,302,303,307,308):
+                location=response.getheader("Location")
+                if not location:raise ValueError("Redirect without location")
+                next_url=urljoin(url,location)
+                if p.scheme=="https" and urlparse(next_url).scheme!="https":
+                    raise ValueError("HTTPS downgrade")
+                url=next_url
+                continue
+            if response.status!=200 or response.headers.get_content_type()!="text/html":
+                return ""
+            return response.read(700000).decode(response.headers.get_content_charset() or "utf-8",errors="replace")
+        finally:
+            conn.close()
+            if sock is not None:sock.close()
+    return ""
+
 def read_public_article(row):
-    from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
-    class PublicRedirect(HTTPRedirectHandler):
-        def redirect_request(self,req,fp,code,msg,headers,newurl):
-            if not public_url(newurl):
-                raise ValueError("Non-public redirect")
-            return super().redirect_request(req,fp,code,msg,headers,newurl)
     try:
-        if not public_url(row["url"]):
-            return row
-        opener=build_opener(ProxyHandler({}),PublicRedirect())
-        with opener.open(Request(row["url"],headers=HEADERS),timeout=7) as response:
-            if response.headers.get_content_type()!="text/html":
-                return row
-            parser=ArticleHTML()
-            parser.feed(response.read(700000).decode(response.headers.get_content_charset() or "utf-8",errors="replace"))
+        parser=ArticleHTML()
+        parser.feed(fetch_public_page(row["url"]))
         body="\n".join(dict.fromkeys(parser.rows))[:40000]
         if len(body)>=350:
             return dict(row,text=body,kind="article")
@@ -129,13 +159,52 @@ def read_public_article(row):
         pass
     return row
 
-def general_web(query):
+def duckduckgo(query):
     parser=SearchHTML()
     parser.feed(fetch("https://html.duckduckgo.com/html/?"+urlencode({"q":query[:300],"kl":"ru-ru"})))
-    rows=[r for r in parser.rows if r["text"]][:6]
+    return [r for r in parser.rows if r["text"]][:6]
+
+def general_web(query):
+    # Fallback to an independent general search if the first page has no results.
+    # Both are general website search, not an encyclopedia.
+    try:
+        rows=duckduckgo(query)
+    except Exception:
+        rows=[]
+    if not rows:
+        try:
+            rows=bing_rss(query)
+        except Exception:
+            rows=[]
+    if not rows:return []
+    unique=[];seen=set()
+    for row in rows:
+        url=row["url"]
+        if url not in seen:
+            unique.append(row);seen.add(url)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        expanded=list(pool.map(read_public_article,rows[:4]))
-    return expanded+rows[4:]
+        expanded=list(pool.map(read_public_article,unique[:4]))
+    return expanded+unique[4:6]
+
+def bing_rss(query):
+    """Optional independent general search fallback; empty if unavailable."""
+    import xml.etree.ElementTree as ET
+    raw=fetch("https://www.bing.com/search?"+urlencode({"q":query[:300],"format":"rss"}),limit=300000)
+    if "<!DOCTYPE" in raw.upper() or "<!ENTITY" in raw.upper():return []
+    root=ET.fromstring(raw)
+    rows=[]
+    for item in root.findall(".//item")[:6]:
+        title=item.findtext("title","").strip()
+        url=item.findtext("link","").strip()
+        description=item.findtext("description","").strip()
+        try:
+            p=urlparse(url)
+            if p.scheme not in ("http","https") or not p.hostname or p.username or p.password:continue
+        except ValueError:continue
+        # Untrusted descriptions are text, not executable HTML.
+        text=re.sub(r"<[^>]*>"," ",description)
+        if title and text:rows.append({"title":title,"url":url,"text":text,"kind":"snippet"})
+    return rows
 
 def books(query):
     data=api("https://openlibrary.org/search.json",{"q":query[:300],"fields":"title,author_name,key","limit":3})

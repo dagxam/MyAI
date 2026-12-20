@@ -27,7 +27,9 @@ def list_history(c,limit=500):
 def delete_history(c,ids=None):
     # Also delete derived review drafts and matching unverified search cache.
     from reasoning import normalize
+    from dialogue_context import erase
     if ids is None:
+        erase(c)
         count=c.execute("SELECT count(*) FROM history").fetchone()[0]
         for table in ("history","dialogue_meta","mind_reviews","online_cache"):
             c.execute("DELETE FROM "+table)
@@ -37,6 +39,7 @@ def delete_history(c,ids=None):
     for ident in ids:
         row=c.execute("SELECT question FROM history WHERE rowid=?",(ident,)).fetchone()
         if not row:continue
+        erase(c,ident)
         c.execute("DELETE FROM history WHERE rowid=?",(ident,))
         c.execute("DELETE FROM dialogue_meta WHERE history_id=?",(ident,))
         c.execute("DELETE FROM mind_reviews WHERE history_id=?",(ident,))

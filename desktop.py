@@ -32,6 +32,8 @@ def db():
     from experience import setup as setup_experience
     setup(c)
     setup_experience(c)
+    from dialogue_context import setup as setup_context
+    setup_context(c)
     from mind import setup as setup_mind
     setup_mind(c)
     from study import setup as setup_study
@@ -124,6 +126,8 @@ def learn(report, device=False, cancelled=lambda: False):
 def correct(q, a):
     with db() as c:
         c.execute('CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)')
+        from dialogue_context import effective_latest
+        q=effective_latest(c,q)
         c.execute('INSERT OR REPLACE INTO corrections VALUES (?,?)',(q.strip().lower(),a.strip()))
     return 'Исправлено: '+q
 
@@ -200,7 +204,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
     from dialogue import respond
     from web_search import query_from, search
     from knowledge import cache,best_confirmed
-    from mind import interact as mind_interact,review_report,statistics as mind_statistics
+    from mind import interact as mind_interact,review_report,statistics as mind_statistics,contextual
     from reasoning import normalize
     from neural_model import NeuralRanker
     from experience import begin_question,finish_question,memory_command,repair_context,recalled_answer,recent_questions
@@ -208,10 +212,10 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
     from study import request_topic,overview
     from project_skills import requested as project_requested,create as create_project,list_projects
     from portable import request as transfer_request
-    from conversation import reply as conversational_reply,followup,prior_topic
+    from conversation import reply as conversational_reply,identity
     from topic_catalog import guide as practical_guide
-    # Commit the question immediately: even an interruption or an exception
-    # leaves a recoverable record. Archive records are distinct from facts.
+    from dialogue_context import plan,remember,previous_answer
+    # The original message stays in history; a contextual rewrite is separate.
     with db() as c:
         from privacy import retain
         retain(c)
@@ -220,28 +224,43 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             prior=recent_questions(c,exclude=ident,limit=1)
             previous=prior[0][1] if prior else ""
     learned=0
-    report('Анализирую запрос и проверяю локальную память…')
+    report('Анализирую запрос и проверяю контекст разговора…')
     try:
+        explicit_query=query_from(q)
         if transfer_request(q)[0]:
             result="Я могу перенести всю установку на другой диск. В окне MyAI нажми «Перенести MyAI» и выбери папку назначения."
-            with db() as c:finish_question(c,ident,result,"transfer")
+            with db() as c:
+                finish_question(c,ident,result,"transfer")
+                remember(c,ident,plan(c,ident,q),"transfer")
             return (result,"",[]) if details else result
         topic=request_topic(q)
         if topic is not None:
             if not topic:result="Назови тему, которую нужно изучить. Например: обучись в сети, как создать страницу на PHP."
             elif not online:result="Включи кнопку «Сеть», затем повтори просьбу. Я изучу доступные материалы по этой теме."
             else:result=study_online(topic,report,cancelled)
-            with db() as c:finish_question(c,ident,result,"study")
+            with db() as c:
+                finish_question(c,ident,result,"study")
+                remember(c,ident,plan(c,ident,"Что такое "+topic if topic else q),"study")
             return (result,"",[]) if details else result
         with db() as c:
-            from conversation import identity
-            result=identity(c,q,previous) or memory_command(c,q,exclude=ident)
+            from privacy import sensitive
+            context=plan(c,ident,q,explicit_query)
+            contextual_turn=context.kind in {"followup","switch","detail"}
+            actual=context.effective if (contextual_turn or (context.kind=="new" and explicit_query is None)) and context.effective else q
+            if contextual_turn:
+                report("Учитываю предыдущую тему: "+context.topic[:100])
+            public_search=False
             candidate=""; sources=[]; origin="memory"
+            # Identity and memory commands always use the message as written.
+            result=identity(c,q,previous) or memory_command(c,q,exclude=ident)
+            if result is None and context.direct:
+                result=context.direct;origin="context"
             key=normalize(q)
             if result is None and key in {"что ты изучил","что ты изучил в сети","что ты выучил","что ты узнал","чему ты научился","изученные темы","мои навыки","твои навыки","что ты научился делать"}:
                 result=overview(c);origin="study"
             if result is None and key in {"мои проекты","покажи проекты","где проекты","что ты создал","созданные страницы"}:
                 result=list_projects(c,ROOT);origin="project"
+            # Never execute an action inferred from an ambiguous follow-up.
             if result is None and project_requested(q):
                 result=create_project(c,ROOT,q);origin="project"
                 from experience import journal
@@ -250,9 +269,8 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                 result=review_report(c)
             if result is None and key in {"как ты развиваешься","как ты думаешь","статистика интеллекта","что ты умеешь выводить"}:
                 result="Локальное логическое ядро:\n"+"\n".join(f"{n}: {v}" for n,v in mind_statistics(c).items())
-            if result is None and query_from(q) is None:
-                # A confirmed correction takes priority over inferred material.
-                confirmed=best_confirmed(c,q)
+            if result is None and explicit_query is None:
+                confirmed=best_confirmed(c,actual)
                 if confirmed:
                     result=confirmed;candidate=confirmed;origin="local"
                 else:
@@ -260,72 +278,74 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                     if conversation:
                         result=conversation;origin="conversation"
                     if result is None:
-                        practical=practical_guide(q)
+                        practical=practical_guide(actual)
                         if practical:
                             result=practical;origin="practical"
-                    from mind import contextual
-                    inferred=(contextual(c,q,previous) or mind_interact(c,q)) if result is None else None
+                    inferred=(contextual(c,q,(context.effective if context.kind=="reason" else previous)) or mind_interact(c,actual)) if result is None else None
                     if inferred:
                         result=inferred;origin="logic"
                         if result.startswith(("Да, при данных","Нет, согласно","Логический вывод:","Сведения в памяти:")):candidate=result
+            if result is None and context.kind=="reason":
+                prior=previous_answer(c,ident)
+                if prior and "Расчёт:" in prior[2]:
+                    result="Вот расчёт из предыдущего ответа:\n"+prior[2]
+                elif prior:
+                    result="Какой именно вывод из предыдущего ответа нужно обосновать? Уточни утверждение, и я проверю его основания."
+                else:
+                    result="Какой вывод нужно объяснить?"
+                origin="context"
             if result is None:
-                query=query_from(q)
-                context_topic=prior_topic(c,ident) if followup(q) else None
-                from understanding import context_question
-                expanded=context_question(q,prior_topic(c,ident) or previous) if query is None and not context_topic else None
-                local_q=context_topic or expanded or q
-                result=respond(local_q,c,DATA,previous,check_confirmed=bool(context_topic or expanded)) if query is None else 'Для поиска включи сеть.'
+                result=respond(actual,c,DATA,previous,check_confirmed=contextual_turn) if explicit_query is None else 'Для поиска включи сеть.'
                 unknown=result.startswith('Не нашёл достаточно')
                 origin="documents" if result.startswith('В изученных материалах:') else "local"
-                if unknown and context_topic:
-                    remembered=recalled_answer(c,context_topic,exclude=ident)
+                if unknown and context.kind=="detail":
+                    prior=previous_answer(c,ident)
+                    remembered=recalled_answer(c,actual,exclude=ident)
                     if remembered:
-                        result="Продолжим тему «"+context_topic+"».\n"+remembered;unknown=False;origin="recall"
-                    else:
-                        result="Могу продолжить тему «"+context_topic+"». Уточни, какой именно момент тебе объяснить.";unknown=False
-                if unknown and expanded:
-                    remembered=recalled_answer(c,expanded,exclude=ident)
-                    if remembered:
-                        result=remembered;unknown=False;origin="recall"
-                    else:
-                        # Rewritten questions may contain private history. Ask
-                        # for an explicit new question before any web request.
-                        result="Понимаю, что речь идёт о предыдущей теме. В локальных знаниях ответа нет. Напиши вопрос с названием предмета, и смогу поискать сведения."
-                        unknown=False;origin="unresolved"
-                guide=repair_reply(q) if query is None and unknown else None
-                past=repair_context(c,q) if query is None else None
+                        result="Продолжим тему «"+(context.topic or actual)+"».\n"+remembered;unknown=False;origin="recall"
+                    elif prior and prior[2] and not prior[2].startswith(("Не нашёл","Не удалось","Понимаю")):
+                        result="Вот что уже известно по этой теме:\n"+prior[2]+"\n\nКакой момент разобрать подробнее?";unknown=False;origin="context"
+                guide=repair_reply(actual) if explicit_query is None and unknown else None
+                past=repair_context(c,actual) if explicit_query is None else None
                 if unknown and (guide or past):
-                    result="\n\n".join(x for x in (guide,past) if x)
-                    origin="repair"
-                elif online and (query is not None or unknown):
-                    from privacy import sensitive
-                    report("Анализирую вопрос и ищу подходящие источники…")
-                    if sensitive(q) or sensitive(q if query is None else query):
+                    result="\n\n".join(x for x in (guide,past) if x);origin="repair"
+                elif online and (explicit_query is not None or unknown):
+                    query=explicit_query if explicit_query is not None else actual
+                    # A topic switch only uses the new subject written by the
+                    # user. Other follow-ups may search only an already-public
+                    # topic, not a local project, prior answer or private folder.
+                    contextual_private=contextual_turn and context.kind!="switch" and not context.public
+                    if contextual_private:
+                        remembered=recalled_answer(c,actual,exclude=ident)
+                        result=remembered or "Понимаю, что речь идёт о предыдущей теме. В локальных знаниях ответа нет. Напиши вопрос с названием предмета, и смогу поискать сведения."
+                        origin="recall" if remembered else "unresolved"
+                    elif sensitive(q) or sensitive(query):
                         result,candidate,sources,records="Запрос может содержать личные данные. Не отправляю его в сеть. Уточни публичную тему.","",[],[]
+                        origin="web_failed"
                     else:
-                        result,candidate,sources,records=search(q if query is None else query,NeuralRanker(DATA/"ranker.npz"))
-                    if records:cache(c,q,records)
-                    from learning_loop import learn_from_search
-                    learned=learn_from_search(c,q if query is None else query,records,candidate)
-                    origin="web" if candidate else "web_failed"
-                    if not candidate:
-                        recalled=recalled_answer(c,q,exclude=ident)
-                        if recalled:
-                            result+="\n\n"+recalled
-                            origin="recall"
-                elif unknown or query is not None:
-                    recalled=recalled_answer(c,q,exclude=ident)
+                        report("Анализирую вопрос и ищу подходящие источники…")
+                        result,candidate,sources,records=search(query,NeuralRanker(DATA/"ranker.npz"))
+                        public_search=bool(records)
+                        if records:cache(c,actual,records)
+                        from learning_loop import learn_from_search
+                        learned=learn_from_search(c,query,records,candidate,sources)
+                        origin="web" if candidate else "web_failed"
+                        if not candidate:
+                            recalled=recalled_answer(c,actual,exclude=ident)
+                            if recalled:
+                                result+="\n\n"+recalled;origin="recall"
+                elif unknown or explicit_query is not None:
+                    recalled=recalled_answer(c,actual,exclude=ident)
                     if recalled:
-                        result=recalled
-                        origin="recall"
-                elif query is None and not context_topic and origin != 'recall' and not result.startswith(('Уточни,','Сохранил')):
+                        result=recalled;origin="recall"
+                elif explicit_query is None and origin!='recall' and not result.startswith(('Уточни,','Сохранил')):
                     candidate=result
                     if past:result+="\n\n"+past
             if result.startswith('Не нашёл достаточно'):
                 from learning_loop import next_step
-                result=next_step(q,online,previous)
-                origin='unresolved'
+                result=next_step(actual,online,previous);origin='unresolved'
             finish_question(c,ident,result,origin)
+            remember(c,ident,context,origin,public_search)
         if learned and not cancelled():
             report('Сохранил новые учебные материалы. Обновляю модели…')
             try:
@@ -383,7 +403,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 2.4 Alpha — локальная нейросеть')
+    root.title('MyAI 2.5 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -773,8 +793,10 @@ def _main():
             from knowledge import approve
             from experience import journal
             with db() as c:
-                approve(c,last_question,last_candidate,last_sources)
-                journal(c,'Подтверждение знания','done',last_question)
+                from dialogue_context import effective_latest
+                resolved=effective_latest(c,last_question)
+                approve(c,resolved,last_candidate,last_sources)
+                journal(c,'Подтверждение знания','done',resolved)
             log('Знание сохранено. Нажми «Тренировать нейросеть», чтобы обучиться на нём.','status')
     approvebtn=ttk.Button(actions,text='Подтвердить знание',command=approve_answer)
     approvebtn.pack(side='left',padx=5)
@@ -815,7 +837,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 2.4 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.5 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
