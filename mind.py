@@ -310,7 +310,10 @@ def review(c,data,report=lambda s:None,cancel=lambda:False,limit=12):
     rows=c.execute("""SELECT h.rowid,h.question FROM history h
         LEFT JOIN dialogue_meta m ON m.history_id=h.rowid
         LEFT JOIN mind_reviews r ON r.history_id=h.rowid
-        WHERE (h.answer LIKE 'Не нашёл достаточно%' OR m.origin='web_failed')
+        WHERE (m.origin IN ('unresolved','web_failed') OR h.answer LIKE 'Не нашёл достаточно%'
+               OR h.answer LIKE 'Для задачи «%мне пока не хватает знаний.%'
+               OR h.answer LIKE 'Я пока не нашёл надёжного решения для задачи «%'
+               OR h.answer LIKE 'Эта задача может содержать личные данные. Могу работать с ней локально,%')
         ORDER BY coalesce(r.checked_at,''),h.rowid DESC LIMIT ?""",(limit,)).fetchall()
     checked=found=0
     for ident,q in rows:

@@ -87,6 +87,11 @@ class MindTests(unittest.TestCase):
         with desktop.db() as c:self.assertEqual(statistics(c)["Логические выводы"],0)
     def test_revisits_previous_question_without_network(self):
         self.assertIn("Не нашёл",self.ask("Где находится маяк?"))
+        with desktop.db() as c:
+            self.assertEqual(c.execute("SELECT origin FROM dialogue_meta ORDER BY history_id DESC LIMIT 1").fetchone()[0],"unresolved")
+            # Questions recorded by 2.0–2.2 must still be retried after upgrade.
+            c.execute("UPDATE history SET answer='Для задачи «Где находится маяк?» мне пока не хватает знаний. Включи сеть.'")
+            c.execute("UPDATE dialogue_meta SET origin='local'")
         self.ask("Маяк находится в городе")
         self.ask("Город находится в регионе")
         with patch("web_search.retrieve") as retrieve:

@@ -159,7 +159,11 @@ def update(expected=None):
         env["PIP_CACHE_DIR"]=str(ROOT/"build"/"pip-cache")
         env["PIP_DEFAULT_TIMEOUT"]="180"
         say("Building verified source in an isolated folder...")
-        code=subprocess.call([sys.executable,str(source/"maintenance.py"),"build","--expected-commit",expected],cwd=source,env=env)
+        # A venv can point to another computer after moving an SSD. Use the
+        # working base interpreter, falling back only if it cannot be started.
+        base=getattr(sys,"_base_executable",None)
+        interpreter=base if base and usable_python(Path(base)) else sys.executable
+        code=subprocess.call([interpreter,str(source/"maintenance.py"),"build","--expected-commit",expected],cwd=source,env=env)
         child_log=source/"logs"/"update.log"
         if child_log.is_file():say(child_log.read_text(encoding="utf-8",errors="replace"))
         if code:raise RuntimeError("Isolated build failed; existing installation retained.")
@@ -180,6 +184,43 @@ def usable_python(path):
         return subprocess.run([str(path),"-c","import sys; assert (3,11) <= sys.version_info[:2] <= (3,14)"],
                               capture_output=True,timeout=15).returncode==0
     except (OSError,subprocess.TimeoutExpired): return False
+
+def find_python_command(root):
+    """Probe actual interpreters, not merely the existence of an EXE."""
+    candidates=[]
+    launcher=shutil.which("py.exe")
+    if launcher: candidates.append([launcher,"-3"])
+    venv=Path(root)/".venv"/"Scripts"/"python.exe"
+    if venv.is_file(): candidates.append([str(venv)])
+    system=shutil.which("python.exe")
+    if system and "windowsapps" not in system.lower(): candidates.append([system])
+    for command in candidates:
+        try:
+            result=subprocess.run(command+["-I","-c","import sys; assert (3,11) <= sys.version_info[:2] <= (3,14)"],
+                                  capture_output=True,timeout=10,
+                                  creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            if result.returncode==0: return command
+        except (OSError,subprocess.TimeoutExpired):
+            pass
+    return None
+
+def ensure_venv(venv):
+    py=venv/"Scripts"/"python.exe"
+    if usable_python(py):return py
+    if venv.exists():
+        # Never destroy an unrelated folder or a non-portable environment.
+        if not (venv/"pyvenv.cfg").is_file() or venv.is_symlink() or getattr(venv.lstat(),"st_file_attributes",0)&1024:
+            raise RuntimeError("Cannot safely recreate the Python environment: "+str(venv))
+        backup=venv.with_name(venv.name+".previous-"+str(time.time_ns()))
+        venv.rename(backup)
+        say("Previous Python environment retained: "+str(backup))
+    say("Creating virtual environment...")
+    base=getattr(sys,"_base_executable",None)
+    interpreter=base if base and usable_python(Path(base)) else sys.executable
+    run([interpreter,"-m","venv",str(venv)])
+    if not usable_python(py):
+        raise RuntimeError("Python virtual environment failed. Install a supported 64-bit Python.")
+    return py
 
 def hash_file(path):
     h=hashlib.sha256()
@@ -219,12 +260,7 @@ def build(launch=False,expected=None):
         if not (ROOT/name).is_file():
             raise RuntimeError(f"{name} missing. Pull the latest source first.")
     venv=Path(os.environ.get("MYAI_BUILD_VENV",str(ROOT/".venv")))
-    py=venv/"Scripts"/"python.exe"
-    if not usable_python(py):
-        say("Creating virtual environment...")
-        run([sys.executable,"-m","venv",str(venv)])
-    if not usable_python(py):
-        raise RuntimeError("Python virtual environment failed. Install a supported 64-bit Python.")
+    py=ensure_venv(venv)
     say("Checking tkinter before build...")
     run([py,"-c","import tkinter; r=tkinter.Tk(); r.withdraw(); r.destroy()"])
     say("Checking existing build dependencies...")
@@ -243,7 +279,7 @@ import pypdf,docx,openpyxl,PyInstaller,numpy
     else:
         say("Build dependencies are already installed.")
     say("Testing neural network before building...")
-    run([py,"-m","unittest","-v","test_neural_model","test_maintenance","test_v1","test_experience","test_mind","test_study","test_portable","test_practical","test_hardening"])
+    run([py,"-m","unittest","discover","-v","-p","test_*.py"])
     # A unique staging directory prevents accidentally copying an old dist EXE.
     stage=ROOT/"build"/("release-"+str(time.time_ns()))
     dist=stage/"dist"
@@ -287,6 +323,11 @@ def main():
     parser.add_argument("--append-log",action="store_true")
     parser.add_argument("--expected-commit")
     args=parser.parse_args()
+    # Windows consoles/CI often use legacy code pages. The log stays UTF-8.
+    for stream in (sys.stdout,sys.stderr):
+        if hasattr(stream,"reconfigure"):stream.reconfigure(encoding="utf-8",errors="backslashreplace")
+    os.environ["PYTHONUTF8"]="1"
+    os.environ["PYTHONIOENCODING"]="utf-8"
     scratch=ROOT/"build"/"temp"
     scratch.mkdir(parents=True,exist_ok=True)
     os.environ["TEMP"]=os.environ["TMP"]=str(scratch)

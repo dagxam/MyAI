@@ -39,7 +39,9 @@ def prepare(source,target):
     runtime=data["runtime"]
     if (target/runtime).exists():raise ValueError("Эта сборка уже есть в папке назначения.")
     size=sum((source/p).stat().st_size for p in data["files"])
-    if shutil.disk_usage(target).free<size+2*(target/"MyAI.exe").stat().st_size+16777216:
+    existing=target/"MyAI.exe"
+    old_size=existing.stat().st_size if existing.is_file() else 0
+    if shutil.disk_usage(target).free<size+2*old_size+16777216:
         raise OSError("Недостаточно места для обновления и резервной копии.")
     stage=Path(tempfile.mkdtemp(prefix=".myai-update-",dir=target))
     try:

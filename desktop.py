@@ -307,6 +307,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             if result.startswith('Не нашёл достаточно'):
                 from learning_loop import next_step
                 result=next_step(q,online,previous)
+                origin='unresolved'
             finish_question(c,ident,result,origin)
         if learned and not cancelled():
             report('Сохранил новые учебные материалы. Обновляю модели…')
@@ -365,7 +366,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 2.2 Alpha — локальная нейросеть')
+    root.title('MyAI 2.3 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -797,7 +798,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 2.2 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.3 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -842,10 +843,10 @@ def _main():
             if not trusted.is_file():
                 messagebox.showerror("Обновление","Локальный скрипт обслуживания отличается от встроенной проверенной копии. Обновление остановлено. Проверь исходники в GitHub Desktop.");return
             script=trusted
-        python=ROOT/".venv"/"Scripts"/"python.exe"
-        command=[str(python)] if python.is_file() else ([shutil.which("py.exe"),"-3"] if shutil.which("py.exe") else [shutil.which("python.exe") or ""])
-        if not command[0]:
-            messagebox.showerror("Обновление","Для сборки обновления нужен Python 3.11–3.14.");return
+        from maintenance import find_python_command
+        command=find_python_command(ROOT)
+        if not command:
+            messagebox.showerror("Обновление","Для сборки из исходников нужен рабочий Python 3.11–3.14. Можно также скачать готовый релиз GitHub.");return
         if messagebox.askyesno("Обновление","Загрузить чистую копию из GitHub, проверить коммит и собрать обновление без изменения личных файлов?"):
             try:
                 env=os.environ.copy()

@@ -67,11 +67,31 @@ class MaintenanceTest(unittest.TestCase):
             self.assertNotEqual(cmd("stash","list"),"")
             self.assertEqual(cmd("rev-parse","HEAD"),cmd("rev-parse","FETCH_HEAD"))
 
-    def test_wrong_origin_rejected(self):
-        with patch.object(maintenance,'find_git',return_value='git'),patch.object(maintenance,'say'),patch.object(maintenance,'capture',side_effect=[str(maintenance.ROOT),'https://github.com/unrelated/project']),patch.object(maintenance,'run') as command:
-            with self.assertRaisesRegex(RuntimeError,'Unexpected Git origin'):
-                maintenance.update()
+    def test_wrong_requested_commit_rejected_before_clone(self):
+        sha="a"*40
+        with patch.object(maintenance,'find_git',return_value='git'),patch.object(maintenance,'say'),patch.object(maintenance,'capture',return_value=sha+"\trefs/heads/main") as capture,patch.object(maintenance,'run') as command:
+            with self.assertRaisesRegex(RuntimeError,'does not match GitHub main'):
+                maintenance.update("b"*40)
+            capture.assert_called_once_with(["git","-c","http.sslVerify=true","ls-remote","--exit-code",maintenance.CANONICAL_REMOTE,"refs/heads/main"])
             command.assert_not_called()
+
+    def test_moved_venv_is_recreated_without_losing_old_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            env=Path(d)/".venv";env.mkdir()
+            (env/"pyvenv.cfg").write_text("home = old computer")
+            (env/"sentinel").write_text("keep")
+            with patch.object(maintenance,"usable_python",side_effect=[False,False,True]),patch.object(maintenance,"run") as run,patch.object(maintenance,"say"):
+                self.assertEqual(maintenance.ensure_venv(env),env/"Scripts"/"python.exe")
+            run.assert_called_once()
+            backup=next(Path(d).glob(".venv.previous-*"))
+            self.assertEqual((backup/"sentinel").read_text(),"keep")
+
+    def test_python_probe_skips_broken_launcher(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);py=root/".venv"/"Scripts"/"python.exe"
+            py.parent.mkdir(parents=True);py.touch()
+            with patch.object(maintenance.shutil,"which",side_effect=["py.exe",None]),patch.object(maintenance.subprocess,"run",side_effect=[subprocess.CompletedProcess([],1),subprocess.CompletedProcess([],0)]):
+                self.assertEqual(maintenance.find_python_command(root),[str(py)])
 
 if __name__=='__main__':
     unittest.main()

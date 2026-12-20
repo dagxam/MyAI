@@ -102,10 +102,22 @@ class HardeningTests(unittest.TestCase):
         sha="a"*40
         with patch("maintenance.capture",side_effect=[sha,"desktop.py",""]),patch("maintenance.say"):
             with self.assertRaisesRegex(RuntimeError,"Unverified"):maintenance.verify_checkout("git",sha)
-    def test_mismatch_before_merge(self):
+    def test_mismatch_in_isolated_checkout_blocks_build(self):
         sha="a"*40
-        with patch.object(maintenance,"ROOT",self.root),patch("maintenance.find_git",return_value="git"),patch("maintenance.say"),patch("maintenance.run"),patch("maintenance.fast_forward") as ff,patch("maintenance.capture",side_effect=[str(self.root),"https://github.com/dagxam/MyAI","main",sha+"\trefs/heads/main","b"*40]):
-            with self.assertRaisesRegex(RuntimeError,"mismatched"):maintenance.update()
+        # The target can be any portable folder, without a Git repository.
+        (self.root/"MyAI.exe").write_bytes(b"old executable")
+        (self.data/"memory").write_bytes(b"keep memory")
+        with patch.object(maintenance,"ROOT",self.root),patch("maintenance.find_git",return_value="git"),patch("maintenance.say"),patch("maintenance.run") as run,patch("maintenance.fast_forward") as ff,patch("maintenance.capture",side_effect=[sha+"\trefs/heads/main","b"*40]) as capture,patch("maintenance.subprocess.call") as build:
+            with self.assertRaisesRegex(RuntimeError,"changed during download"):maintenance.update()
             ff.assert_not_called()
+            build.assert_not_called()
+            run.assert_called_once()
+            args=run.call_args.args[0]
+            self.assertIn(maintenance.CANONICAL_REMOTE,args)
+            self.assertEqual(args[-1].parent.parent,self.root/"build")
+            self.assertEqual(capture.call_args_list[-1].args[0],["git","-C",args[-1],"rev-parse","HEAD"])
+        self.assertEqual((self.root/"MyAI.exe").read_bytes(),b"old executable")
+        self.assertEqual((self.data/"memory").read_bytes(),b"keep memory")
+        self.assertEqual(list((self.root/"build").iterdir()),[])
 
 if __name__=="__main__":unittest.main()
