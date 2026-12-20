@@ -19,6 +19,33 @@ class ExperienceTests(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):p.stop()
         self.temp.cleanup()
+    def test_identity_across_connections(self):
+        ask=desktop.answer
+        with patch("web_search.retrieve") as net:
+            self.assertIn("пока нет",ask("У тебя еть имя?",online=True))
+            ask("Меня зовут Абдул")
+            self.assertIn("Арсен",ask("Твое имя будет Арсен"))
+            self.assertIn("Абдул",ask("Как меня зовут?"))
+            self.assertIn("Арсен",ask("А тебя?"))
+            ask("Тебя зовут Иван?")
+            self.assertIn("Арсен",ask("Как тебя зовут?",online=True))
+            ask("Теперь тебя будут звать Руслан")
+            self.assertIn("Руслан",ask("Кто ты?"))
+            self.assertIn("Абдул",ask("Привет, Руслан!"))
+            ask("Забудь своё имя")
+            self.assertIn("MyAI",ask("Как тебя зовут?"))
+            net.assert_not_called()
+    def test_compare_profiles(self):
+        ask=desktop.answer
+        ask("Мой любимый цвет — синий")
+        ask("Твой любимый цвет — зелёный")
+        self.assertIn("зелёный",ask("Какой твой любимый цвет?"))
+        self.assertIn("синий",ask("Какой мой любимый цвет?"))
+        self.assertIn("разные",ask("У нас одинаковый любимый цвет?"))
+        ask("Твой любимый цвет — синий")
+        self.assertIn("совпадает",ask("У нас одинаковый любимый цвет?"))
+        ask("Забудь свой любимый цвет")
+        self.assertNotIn("синий",ask("Какой твой любимый цвет?"))
     def test_database_unlocks_after_context(self):
         with desktop.db() as c:
             c.execute("SELECT 1")

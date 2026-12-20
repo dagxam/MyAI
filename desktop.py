@@ -232,7 +232,8 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             with db() as c:finish_question(c,ident,result,"study")
             return (result,"",[]) if details else result
         with db() as c:
-            result=memory_command(c,q,exclude=ident)
+            from conversation import identity
+            result=identity(c,q,previous) or memory_command(c,q,exclude=ident)
             candidate=""; sources=[]; origin="memory"
             key=normalize(q)
             if result is None and key in {"что ты изучил","что ты изучил в сети","что ты выучил","что ты узнал","чему ты научился","изученные темы","мои навыки","твои навыки","что ты научился делать"}:
@@ -343,7 +344,7 @@ def _main():
     root=tk.Tk()
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 1.7 Alpha — локальная нейросеть')
+    root.title('MyAI 1.8 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -383,6 +384,9 @@ def _main():
         chat.insert('end',s+'\n\n',tag or '')
         chat.see('end')
         chat.configure(state='disabled')
+    def speaker():
+        from conversation import identity_name
+        with db() as c:return identity_name(c)+": "
     messages=queue.Queue()
     busy=False
     auto_job=None
@@ -630,7 +634,7 @@ def _main():
             last_question=None;last_candidate="";last_sources=[]
             chat.configure(state="normal");chat.delete("1.0","end");chat.configure(state="disabled")
             with db() as c:recent=list_history(c,10)
-            for _,_,q,a in reversed(recent):log("Вы: "+q,"user");log("MyAI: "+a)
+            for _,_,q,a in reversed(recent):log("Вы: "+q,"user");log(speaker()+a)
         def apply_period():
             with db() as c:retain(c,options[period.get()])
             refresh();refresh_chat()
@@ -694,7 +698,7 @@ def _main():
         def show(result):
             nonlocal last_candidate,last_sources
             a,last_candidate,last_sources=result
-            log('MyAI: '+a)
+            log(speaker()+a)
             status.set('Готов к работе')
         from study import request_topic
         label='Обучаюсь в сети…' if request_topic(q) is not None and online else 'Анализирую вопрос…'
@@ -772,7 +776,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.7 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.8 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -821,7 +825,7 @@ def _main():
         with db() as c:
             recent=c.execute('SELECT question,answer FROM history ORDER BY rowid DESC LIMIT 10').fetchall()
         for q,a in reversed(recent):
-            log('Вы: '+q,'user'); log('MyAI: '+a)
+            log('Вы: '+q,'user'); log(speaker()+a)
         if recent: last_question=recent[0][0]
     except Exception as e: log('Не удалось восстановить историю: '+str(e),'status')
     poll()
