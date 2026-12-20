@@ -97,7 +97,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 0.7 Alpha — локальная нейросеть')
+    root.title('MyAI 0.8 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(760,470)
     root.configure(bg='#101827')
@@ -143,6 +143,8 @@ def main():
     stop_scan=threading.Event()
     status=tk.StringVar(value='Готов к работе')
     auto=tk.BooleanVar(value=False)
+    network=tk.BooleanVar(value=False)
+    progress=tk.DoubleVar(value=0)
     last_question=None
     worker_thread=None
     closing=False
@@ -154,6 +156,7 @@ def main():
             status.set('Сначала дождись завершения текущей задачи.')
             return False
         busy=True
+        progress.set(0)
         status.set(label)
         stop_scan.clear()
         buttons_state('disabled')
@@ -172,6 +175,11 @@ def main():
                 typ,payload=messages.get_nowait()
                 if typ=='report':
                     status.set(payload)
+                    import re
+                    match=re.search(r'(\d+)%',payload)
+                    if match:
+                        value=int(match.group(1))
+                        progress.set(value/2 if 'ранжирование' in payload else 50+value/2)
                 else:
                     value,done,error=payload
                     busy=False
@@ -236,6 +244,16 @@ def main():
     sidebar('Папка обучения',open_education)
     ttk.Checkbutton(left,text='Самообучение',variable=auto,command=toggle_auto).pack(anchor='w',padx=16,pady=(14,4))
     sidebar('Остановить',stop)
+    def toggle_network():
+        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку только явно введённых поисковых запросов в Википедию? Документы и память не отправляются.'):
+            network.set(False)
+        netbtn.configure(text='Сеть: ВКЛ' if network.get() else 'Сеть: ВЫКЛ')
+    def switch_network():
+        network.set(not network.get())
+        toggle_network()
+    netbtn=sidebar('Сеть: ВЫКЛ',switch_network)
+    ttk.Label(left,text='Прогресс обучения').pack(anchor='w',padx=16,pady=(8,0))
+    ttk.Progressbar(left,variable=progress,maximum=100).pack(fill='x',padx=16,pady=4)
     tk.Label(left,text='Нейросети: CPU\nМодели обучаются с нуля',justify='left',bg='#152235',fg='#9fb4d0',font=('Segoe UI',10)).pack(side='bottom',anchor='w',padx=18,pady=16)
     bottom=ttk.Frame(panel)
     bottom.grid(row=2,column=0,sticky='ew',pady=(12,0))
@@ -247,6 +265,17 @@ def main():
         q=entry.get().strip()
         if not q or busy: return
         old=last_question or ""
+        if q.lower().startswith(("найди в интернете ","поиск:")):
+            if not network.get():
+                log('MyAI: Включи кнопку «Сеть».')
+                return
+            query=q[17:].strip() if q.lower().startswith("найди в интернете ") else q[6:].strip()
+            if not query: return
+            from web_search import search
+            if launch('Поиск в Википедии…',lambda:search(query),lambda a:(log('MyAI: '+a),status.set('Готов к работе'))):
+                entry.delete(0,'end')
+                log('Вы: '+q,'user')
+            return
         if launch('Ищу подтверждённый ответ…',lambda:answer(q,old),lambda a:(log('MyAI: '+a),status.set('Готов к работе'))):
             last_question=q
             entry.delete(0,'end')
@@ -276,7 +305,7 @@ def main():
     genbtn.pack(side='left',padx=8)
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 0.7 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 0.8 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=390).pack(side='left',padx=12)
     def update_app():
         if busy:

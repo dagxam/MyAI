@@ -139,6 +139,8 @@ def build(launch=False):
         run([sys.executable,"-m","venv",str(venv)])
     if not usable_python(py):
         raise RuntimeError("Python virtual environment failed. Install a supported 64-bit Python.")
+    say("Checking tkinter before build...")
+    run([py,"-c","import tkinter; r=tkinter.Tk(); r.withdraw(); r.destroy()"])
     say("Installing build dependencies...")
     run([py,"-m","pip","install","-r","requirements-desktop.txt"])
     say("Testing neural network before building...")
