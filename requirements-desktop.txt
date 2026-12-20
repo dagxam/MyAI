@@ -2,3 +2,5 @@ pypdf
 python-docx
 openpyxl
 pyinstaller
+
+numpy>=1.26,<3
