@@ -1,0 +1,15 @@
+__pycache__/
+.venv/
+/build/
+/dist/
+*.exe
+*.spec
+/education/*
+!/education/.gitkeep
+/local_data/
+/models/
+/memory/
+/data/
+/backups/
+/logs/
+/memory.json

@@ -1,0 +1,116 @@
+import os
+import sqlite3
+import threading
+import tkinter as tk
+from tkinter import ttk
+from pathlib import Path
+import sys
+ROOT = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
+EDU = ROOT / 'education'
+DATA = ROOT / 'local_data'
+EDU.mkdir(exist_ok=True)
+DATA.mkdir(exist_ok=True)
+def db():
+    c = sqlite3.connect(DATA / 'knowledge.sqlite3')
+    c.execute('CREATE TABLE IF NOT EXISTS documents (path TEXT PRIMARY KEY, body TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS history (question TEXT, answer TEXT)')
+    return c
+def extract(p):
+    ext = p.suffix.lower()
+    if ext == '.pdf':
+        from pypdf import PdfReader
+        return '\n'.join(page.extract_text() or '' for page in PdfReader(p).pages)
+    if ext == '.docx':
+        from docx import Document
+        d = Document(p)
+        return '\n'.join([x.text for x in d.paragraphs] + [' | '.join(c.text for c in r.cells) for t in d.tables for r in t.rows])
+    if ext == '.xlsx':
+        from openpyxl import load_workbook
+        w = load_workbook(p, read_only=True, data_only=True)
+        try:
+            return '\n'.join(' | '.join(str(v) if v is not None else '' for v in row) for s in w for row in s.values)
+        finally:
+            w.close()
+    if ext in {'.txt','.md','.csv','.json','.py','.html','.css','.js','.php'}:
+        return p.read_text(encoding='utf-8-sig', errors='replace')
+    return None
+def learn(report):
+    count = errors = 0
+    with db() as c:
+        for p in EDU.rglob('*'):
+            if not p.is_file() or p.is_symlink() or not p.resolve().is_relative_to(EDU.resolve()):
+                continue
+            try:
+                body = extract(p)
+                if body is not None and body.strip():
+                    c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)', (str(p.relative_to(EDU)),body))
+                    count += 1
+            except Exception as e:
+                errors += 1
+                report(f'{p.name}: {e}')
+    return f'Обработано: {count}. Ошибок: {errors}.'
+def answer(q):
+    import re
+    words = set(re.findall(r'\w{3,}', q.lower()))
+    best = (0,'')
+    with db() as c:
+        for path, body in c.execute('SELECT path, body FROM documents'):
+            for line in body.splitlines():
+                score = len(words & set(re.findall(r'\w{3,}',line.lower())))
+                if score > best[0]:
+                    best = (score, f'{line[:1800]}\nИсточник: {path}')
+        result = best[1] or 'В базе знаний пока нет подходящего материала.'
+        c.execute('INSERT INTO history VALUES (?,?)',(q,result))
+    return result
+def main():
+    root = tk.Tk()
+    root.title('MyAI 0.1 — локальная база знаний')
+    root.geometry('1000x650')
+    root.configure(bg='#111827')
+    style = ttk.Style(root)
+    style.theme_use('clam')
+    style.configure('TButton', padding=10)
+    tk.Label(root,text='MyAI  /  ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
+    bar = ttk.Frame(root)
+    bar.pack(fill='x',padx=24)
+    status = tk.StringVar(value='Готов к работе')
+    chat = tk.Text(root,bg='#1f2937',fg='white',font=('Segoe UI',12),wrap='word',state='disabled',padx=16,pady=16)
+    def log(s):
+        chat.configure(state='normal')
+        chat.insert('end',s+'\n\n')
+        chat.see('end')
+        chat.configure(state='disabled')
+    def start():
+        button.configure(state='disabled')
+        status.set('Изучаю документы...')
+        def work():
+            try:
+                result=learn(lambda s: root.after(0,log,s))
+            except Exception as e:
+                result=str(e)
+            root.after(0,finish,result)
+        threading.Thread(target=work,daemon=True).start()
+    def finish(result):
+        status.set(result)
+        button.configure(state='normal')
+    button=ttk.Button(bar,text='Обучиться',command=start)
+    button.pack(side='left')
+    ttk.Button(bar,text='Открыть папку обучения',command=lambda:os.startfile(EDU)).pack(side='left',padx=8)
+    ttk.Label(bar,textvariable=status).pack(side='left',padx=8)
+    chat.pack(fill='both',expand=True,padx=24,pady=16)
+    bottom=ttk.Frame(root)
+    bottom.pack(fill='x',padx=24,pady=(0,20))
+    entry=ttk.Entry(bottom,font=('Segoe UI',12))
+    entry.pack(side='left',fill='x',expand=True)
+    def send(event=None):
+        q=entry.get().strip()
+        if q:
+            entry.delete(0,'end')
+            log('Вы: '+q)
+            log('MyAI: '+answer(q))
+    ttk.Button(bottom,text='Отправить',command=send).pack(side='right',padx=8)
+    entry.bind('<Return>',send)
+    log('Локальный поиск по документам. Нейросеть и голос пока не подключены.')
+    root.mainloop()
+if __name__ == '__main__':
+    main()
