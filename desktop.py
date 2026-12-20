@@ -1,4 +1,5 @@
 import os
+import subprocess
 import platform
 import time
 import sqlite3
@@ -76,7 +77,7 @@ def answer(q):
     return result
 def main():
     root = tk.Tk()
-    root.title('MyAI 0.3 — локальная база знаний')
+    root.title('MyAI 0.4 — локальная база знаний')
     root.geometry('1050x720')
     root.minsize(720,420)
     root.configure(bg='#111827')
@@ -86,7 +87,7 @@ def main():
     style.configure('TFrame', background='#111827')
     style.configure('TLabel', background='#111827', foreground='#cbd5e1')
     style.map('TButton', background=[('active','#37547a')])
-    tk.Label(root,text='MyAI  /  0.3 ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
+    tk.Label(root,text='MyAI  /  0.4 ALPHA',bg='#111827',fg='#93c5fd',font=('Segoe UI',22,'bold')).pack(anchor='w',padx=24,pady=16)
     bar = ttk.Frame(root)
     bar.pack(fill='x',padx=24)
     status = tk.StringVar(value='Готов к работе')
@@ -113,6 +114,22 @@ def main():
     button.pack(side='left')
     ttk.Button(bar,text='Открыть папку обучения',command=lambda:os.startfile(EDU)).pack(side='left',padx=8)
     ttk.Label(bar,textvariable=status).pack(side='left',padx=8)
+    footer=ttk.Frame(root)
+    footer.pack(side='bottom',fill='x',padx=24,pady=(0,8))
+    ttk.Label(footer,text='MyAI 0.4 Alpha').pack(side='left')
+    def update_app():
+        from tkinter import messagebox
+        if not (ROOT / 'update.bat').is_file():
+            messagebox.showerror('Обновление','Не найден update.bat в папке проекта.')
+            return
+        if messagebox.askyesno('Обновление','Закрыть MyAI и загрузить обновление из GitHub?'):
+            try:
+                subprocess.Popen(['cmd.exe','/d','/c','update.bat'],cwd=str(ROOT),creationflags=subprocess.CREATE_NEW_CONSOLE)
+            except OSError as e:
+                messagebox.showerror('Обновление',str(e))
+                return
+            root.destroy()
+    ttk.Button(footer,text='Обновить',command=update_app).pack(side='right')
     bottom=ttk.Frame(root)
     bottom.pack(side='bottom',fill='x',padx=24,pady=(0,20))
     chat.pack(fill='both',expand=True,padx=24,pady=16)
