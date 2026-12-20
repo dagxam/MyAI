@@ -86,10 +86,14 @@ def train(report, cancelled=lambda:False):
             if total>=240000 or len(docs)>=100: break
     return train_models(DATA,docs,corrections,report,cancelled)
 
-def answer(q, previous=""):
+def answer(q, previous="", online=False):
     from dialogue import respond
     with db() as c:
-        result=respond(q,c,DATA,previous)
+        from web_search import query_from, search
+        query=query_from(q)
+        result=respond(q,c,DATA,previous) if query is None else 'Для поиска включи сеть.'
+        if online and (query is not None or result.startswith('Не нашёл достаточно')):
+            result=search(query or q)
         c.execute('INSERT INTO history VALUES (?,?)',(q,result))
         return result
 
@@ -97,7 +101,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 0.8 Alpha — локальная нейросеть')
+    root.title('MyAI 0.9 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(760,470)
     root.configure(bg='#101827')
@@ -245,15 +249,21 @@ def main():
     ttk.Checkbutton(left,text='Самообучение',variable=auto,command=toggle_auto).pack(anchor='w',padx=16,pady=(14,4))
     sidebar('Остановить',stop)
     def toggle_network():
-        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку только явно введённых поисковых запросов в Википедию? Документы и память не отправляются.'):
+        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку текущего вопроса в Википедию и Open Library, если нужен сетевой поиск? Документы и память не отправляются.'):
             network.set(False)
-        netbtn.configure(text='Сеть: ВКЛ' if network.get() else 'Сеть: ВЫКЛ')
+        netbtn.configure(text='Сеть: ВКЛ' if network.get() else 'Сеть: ВЫКЛ',style='Online.TButton' if network.get() else 'Offline.TButton')
     def switch_network():
         network.set(not network.get())
         toggle_network()
+    style.configure('Online.TButton',background='#15803d',foreground='white')
+    style.configure('Offline.TButton',background='#b91c1c',foreground='white')
     netbtn=sidebar('Сеть: ВЫКЛ',switch_network)
+    netbtn.configure(style='Offline.TButton')
     ttk.Label(left,text='Прогресс обучения').pack(anchor='w',padx=16,pady=(8,0))
     ttk.Progressbar(left,variable=progress,maximum=100).pack(fill='x',padx=16,pady=4)
+    percent=tk.StringVar(value='0%')
+    progress.trace_add('write',lambda *_:percent.set(f'{progress.get():.0f}%'))
+    ttk.Label(left,textvariable=percent).pack(anchor='center')
     tk.Label(left,text='Нейросети: CPU\nМодели обучаются с нуля',justify='left',bg='#152235',fg='#9fb4d0',font=('Segoe UI',10)).pack(side='bottom',anchor='w',padx=18,pady=16)
     bottom=ttk.Frame(panel)
     bottom.grid(row=2,column=0,sticky='ew',pady=(12,0))
@@ -265,18 +275,8 @@ def main():
         q=entry.get().strip()
         if not q or busy: return
         old=last_question or ""
-        if q.lower().startswith(("найди в интернете ","поиск:")):
-            if not network.get():
-                log('MyAI: Включи кнопку «Сеть».')
-                return
-            query=q[17:].strip() if q.lower().startswith("найди в интернете ") else q[6:].strip()
-            if not query: return
-            from web_search import search
-            if launch('Поиск в Википедии…',lambda:search(query),lambda a:(log('MyAI: '+a),status.set('Готов к работе'))):
-                entry.delete(0,'end')
-                log('Вы: '+q,'user')
-            return
-        if launch('Ищу подтверждённый ответ…',lambda:answer(q,old),lambda a:(log('MyAI: '+a),status.set('Готов к работе'))):
+        online=network.get()
+        if launch('Ищу подтверждённый ответ…',lambda:answer(q,old,online),lambda a:(log('MyAI: '+a),status.set('Готов к работе'))):
             last_question=q
             entry.delete(0,'end')
             log('Вы: '+q,'user')
@@ -305,7 +305,7 @@ def main():
     genbtn.pack(side='left',padx=8)
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 0.8 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 0.9 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=390).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -327,7 +327,7 @@ def main():
             close()
     updatebtn=ttk.Button(footer,text='Обновить',command=update_app)
     updatebtn.pack(side='right')
-    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,updatebtn)
+    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,updatebtn,netbtn)
     def buttons_state(state):
         for b in activebuttons: b.configure(state=state)
     def close():
