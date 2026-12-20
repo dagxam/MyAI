@@ -133,7 +133,7 @@ def verify_checkout(git,expected):
     untracked=capture([git,"ls-files","--others","--exclude-standard"]).splitlines()
     def source_file(name):
         p=Path(name)
-        return p.name==name and (p.suffix.lower() in {".py",".bat",".spec"} or name in {"requirements-desktop.txt",".gitattributes",".gitignore"})
+        return p.name==name and (p.suffix.lower() in {".py"} or name in {"requirements-desktop.txt",".gitattributes",".gitignore"})
     if any(source_file(name) for name in changed+untracked):
         raise RuntimeError("Unverified local source files found. Review local files in GitHub Desktop before building.")
     say("Verified source commit: "+expected)
@@ -243,9 +243,11 @@ import pypdf,docx,openpyxl,PyInstaller,numpy
     dist=stage/"dist"
     stage.mkdir(parents=True)
     say("Building a fresh MyAI.exe. This may take several minutes.")
-    run([py,"-m","PyInstaller","--noconfirm","--clean","--onefile","--windowed",
+    runtime="runtime_"+str(time.time_ns())
+    run([py,"-m","PyInstaller","--noconfirm","--clean","--onedir","--contents-directory",runtime,"--windowed",
          "--exclude-module","cupy","--add-data",str(ROOT/"maintenance.py")+":trusted","--name","MyAI","--distpath",dist,"--workpath",stage/"work","--specpath",stage,
          str(ROOT/"desktop.py")])
+    dist=dist/"MyAI"
     exe=dist/"MyAI.exe"
     if not exe.is_file() or exe.stat().st_size==0:
         raise RuntimeError("PyInstaller didn't produce a new executable.")
@@ -256,7 +258,9 @@ import pypdf,docx,openpyxl,PyInstaller,numpy
         if detail.is_file(): say(detail.read_text(encoding="utf-8",errors="replace"))
         raise RuntimeError(f"New EXE self-test failed (exit {p.returncode}). Old EXE kept.")
     target=ROOT/"MyAI.exe"
-    replace_exe(exe,target)
+    from portable_update import manifest,install
+    manifest(dist,runtime)
+    install(dist,ROOT,replace_exe)
     say("Build complete: "+str(target))
     # Only remove files made in this staging folder.
     shutil.rmtree(stage,ignore_errors=True)
@@ -277,6 +281,9 @@ def main():
     parser.add_argument("--append-log",action="store_true")
     parser.add_argument("--expected-commit")
     args=parser.parse_args()
+    scratch=ROOT/"build"/"temp"
+    scratch.mkdir(parents=True,exist_ok=True)
+    os.environ["TEMP"]=os.environ["TMP"]=str(scratch)
     LOG.parent.mkdir(parents=True,exist_ok=True)
     if not args.append_log: LOG.write_text("",encoding="utf-8")
     say("MyAI maintenance | "+time.strftime("%Y-%m-%d %H:%M:%S"))

@@ -342,9 +342,17 @@ def _main():
     from tkinter import messagebox, simpledialog, filedialog
     import queue
     root=tk.Tk()
+    if getattr(sys,"frozen",False):
+        def cleanup_helpers():
+            import re
+            for item in ROOT.glob("MyAI-helper-*.exe"):
+                if re.fullmatch(r"MyAI-helper-[0-9]{18,22}\.exe",item.name):
+                    try:item.unlink()
+                    except OSError:pass
+        root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 1.8 Alpha — локальная нейросеть')
+    root.title('MyAI 1.9 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -776,20 +784,38 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.8 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.9 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
             messagebox.showinfo('Обновление','Дождись завершения обучения или останови его.')
             return
+        if getattr(sys,"frozen",False):
+            choice=messagebox.askyesnocancel("Обновить эту копию MyAI",
+                "Да — загрузить из GitHub (нужны Git, Python и доступ к репозиторию).\nНет — выбрать папку с готовой сборкой MyAI 1.9 или новее.\n\nОбновится папка "+str(ROOT))
+            if choice is None:return
+            if not choice:
+                from portable_update import prepare,start_helper
+                source=filedialog.askdirectory(parent=root,title="Выбери проверенную папку MyAI с нового компьютера",mustexist=True)
+                if not source:return
+                if not messagebox.askyesno("Доверенная сборка","Установить программу из "+source+"? Выбирай только свою проверенную сборку. Контрольные суммы не подтверждают автора."):return
+                auto.set(False);schedule_auto()
+                def prepared(stage):
+                    try:start_helper(stage,ROOT)
+                    except Exception as exc:
+                        messagebox.showerror("Обновление",str(exc));return
+                    close()
+                launch("Проверяю локальную сборку…",lambda:prepare(source,ROOT),prepared)
+                return
         script=ROOT/"maintenance.py"
-        if not script.is_file():
+        if not getattr(sys,"frozen",False) and not script.is_file():
             messagebox.showerror("Обновление","Не найден maintenance.py.");return
         import hashlib,shutil
         if getattr(sys,"frozen",False):
             trusted=Path(sys._MEIPASS)/"trusted"/"maintenance.py"
-            if not trusted.is_file() or hashlib.sha256(trusted.read_bytes()).digest()!=hashlib.sha256(script.read_bytes()).digest():
+            if not trusted.is_file():
                 messagebox.showerror("Обновление","Локальный скрипт обслуживания отличается от встроенной проверенной копии. Обновление остановлено. Проверь исходники в GitHub Desktop.");return
+            script=trusted
         python=ROOT/".venv"/"Scripts"/"python.exe"
         command=[str(python)] if python.is_file() else ([shutil.which("py.exe"),"-3"] if shutil.which("py.exe") else [shutil.which("python.exe") or ""])
         if not command[0]:
@@ -875,6 +901,9 @@ def self_test():
         return 1
 
 if __name__ == '__main__':
+    if len(sys.argv)==3 and sys.argv[1]=="--install-local" and getattr(sys,"frozen",False):
+        from portable_update import finish
+        sys.exit(finish(ROOT,sys.argv[2]))
     if '--self-test' in sys.argv:
         sys.exit(self_test())
     main()

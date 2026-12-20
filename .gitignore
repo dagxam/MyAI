@@ -17,3 +17,7 @@ __pycache__/
 /projects/
 
 /.myai.instance
+
+/runtime_*/
+/MyAI-build.json
+/.myai-update-*/

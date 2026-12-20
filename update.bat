@@ -1,6 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if not exist "build\temp" mkdir "build\temp"
+set "TEMP=%CD%\build\temp"
+set "TMP=%TEMP%"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 if exist ".venv\Scripts\python.exe" (

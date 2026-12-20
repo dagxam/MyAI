@@ -82,3 +82,41 @@ class PortableTests(unittest.TestCase):
         with self.assertRaises(TransferError):transfer(self.source,self.target)
 
 if __name__=="__main__":unittest.main()
+
+class LocalUpdates(unittest.TestCase):
+    def test_local_upgrade(self):
+        from portable_update import manifest,prepare,install,verify
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);src=base/"source";dst=base/"usb"
+            src.mkdir();dst.mkdir()
+            runtime="runtime_123456789012345"
+            (src/runtime).mkdir();(src/runtime/"library.dll").write_bytes(b"lib")
+            (src/"MyAI.exe").write_bytes(b"new")
+            (dst/"MyAI.exe").write_bytes(b"old")
+            (dst/"local_data").mkdir()
+            (dst/"local_data"/"memory").write_bytes(b"keep")
+            (src/"local_data").mkdir()
+            (src/"local_data"/"memory").write_bytes(b"private")
+            manifest(src,runtime)
+            stage=prepare(src,dst)
+            self.assertFalse((stage/"local_data").exists())
+            install(stage,dst,lambda a,b:a.replace(b))
+            self.assertEqual(verify(dst),verify(src))
+            self.assertEqual((dst/"local_data"/"memory").read_bytes(),b"keep")
+            with self.assertRaises(ValueError):prepare(src,dst)
+            (src/runtime/"library.dll").write_bytes(b"corrupted")
+            with self.assertRaises(ValueError):verify(src)
+    def test_failed_upgrade(self):
+        from portable_update import manifest,install
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);src=base/"source";dst=base/"usb"
+            src.mkdir();dst.mkdir()
+            runtime="runtime_123456789012345"
+            (src/runtime).mkdir();(src/runtime/"library.dll").write_bytes(b"lib")
+            (src/"MyAI.exe").write_bytes(b"new")
+            (dst/"MyAI.exe").write_bytes(b"old")
+            manifest(src,runtime)
+            def locked(a,b):raise PermissionError("locked")
+            with self.assertRaises(PermissionError):install(src,dst,locked)
+            self.assertEqual((dst/"MyAI.exe").read_bytes(),b"old")
+            self.assertFalse((dst/runtime).exists())
