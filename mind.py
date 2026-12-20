@@ -93,6 +93,53 @@ def render(key):
     if rel=="statement":return a
     return f"{a} {'не ' if not pos else ''}{RELATIONS[rel]} {b}"
 
+def conditions(atom):
+    if atom[1]=="statement" and " и " in atom[0]:
+        parts=[parse(x,plain=True) for x in atom[0].split(" и ")]
+        if 2<=len(parts)<=6 and all(parts):
+            return [x[0] for x in parts]
+    return [atom]
+
+def missing_conditions(c,goal,proofs,valid):
+    import json
+    options=[]
+    for a,b in c.execute("SELECT premise,conclusion FROM mind_rules LIMIT 500"):
+        if tuple(json.loads(b))!=goal:continue
+        required=conditions(tuple(json.loads(a)))
+        missing=[render(k) for k in required if k not in proofs or not valid(proofs[k])]
+        if missing:options.append(missing)
+    if options:
+        return "Пока не могу подтвердить вывод. По одному из правил нужно ещё проверить " + " и ".join(min(options,key=len))+". Уточни это или напиши «Факт: …»."
+
+def contextual(c,q,previous):
+    text=q.strip().rstrip("?!. ")
+    if normalize(text) in {"почему","а почему","почему ты так решил","обоснуй ответ"} and previous:
+        result=query(c,previous) or query(c,"Следует ли, что "+previous.rstrip("?")+"?")
+        if result:return "По предыдущему вопросу я опираюсь на такие сведения.\n"+result
+    # Hypotheses live only in a savepoint. Never store them as real facts.
+    m=re.fullmatch(r"(?:что (?:будет|следует|получится),? если|предположим,? что)\s+(.+)",text,re.I)
+    if m:
+        parts=m[1].split(", ")
+        claims=[parse(x,plain=True) for x in re.split(r"\s+и\s+",parts[0],flags=re.I)]
+        if len(parts)>1 or len(claims)>6 or not all(claims):return "Уточни условия через «и», например «Что будет, если питание поступает и кабель подключен?»"
+        before=closure(c)[0]
+        c.execute("SAVEPOINT hypothesis")
+        try:
+            for claim in claims:save_claim(c,claim,"Предположение","user")
+            proofs,valid,_=closure(c)
+            if any(not valid(proofs[k]) for k,_ in claims if k in proofs):
+                return "Предположение противоречит сохранённым сведениям. Уточни, какое условие верно."
+            results=[p for k,p in proofs.items() if k not in before and p.depth and valid(p)]
+            if results:return "При таком предположении возможно следующее.\n"+"\n".join(explain(p) for p in results[:4])
+            return "Для этих условий у меня нет новых выводов. Какая связь между условием и результатом тебе известна?"
+        finally:
+            c.execute("ROLLBACK TO hypothesis")
+            c.execute("RELEASE hypothesis")
+    if text and not re.search(r"\b(?:если|правило|факт|запомни|забудь)\b",text,re.I):
+        atom=parse(text,plain=True)
+        if atom and atom[0][1]=="statement" and q.strip().endswith("?"):
+            return query(c,"Следует ли, что "+text+"?")
+
 def closure(c):
     """Forward chaining with explicit negation and bounded relation composition."""
     import json
@@ -145,7 +192,9 @@ def closure(c):
                 if attempts>=20000 or len(proofs)>=LIMIT+MAX_DERIVED:break
                 if a!=dest:changed=add((a,r,dest,1),(first,second)) or changed
         for a,b,wording in rules:
-            if a in proofs and valid(proofs[a]):changed=add(b,(proofs[a],),wording) or changed
+            required=conditions(a)
+            if all(k in proofs and valid(proofs[k]) for k in required):
+                changed=add(b,tuple(proofs[k] for k in required),wording) or changed
         if not changed:break
     return proofs,valid,labels
 
@@ -183,7 +232,7 @@ def query(c,q,graph=None):
         if atom in proofs and valid(proofs[atom]):return "Да, при данных предпосылках.\n"+explain(proofs[atom])
         if opposite(atom) in proofs and valid(proofs[opposite(atom)]):return "Нет, согласно имеющимся предпосылкам.\n"+explain(proofs[opposite(atom)])
         if atom in proofs or opposite(atom) in proofs:return "Вывод заблокирован: в цепочке есть противоречивые исходные сведения."
-        return None
+        return missing_conditions(c,atom,proofs,valid)
     if search:
         rows=[p for k,p in proofs.items() if k[:2]==search and k[3]==1 and valid(p)]
         contradictions=[k for k in proofs if k[:2]==search and k[3]==1 and opposite(k) in proofs]

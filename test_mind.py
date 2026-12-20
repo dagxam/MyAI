@@ -19,6 +19,15 @@ class MindTests(unittest.TestCase):
         for p in reversed(self.patches):p.stop()
         self.temp.cleanup()
     def ask(self,question):return desktop.answer(question)
+    def test_conditional_scenario(self):
+        self.ask("Если кабель подключен и питание поступает, то диагностика возможна")
+        self.ask("Факт: кабель подключен")
+        self.assertIn("проверить питание поступает",self.ask("Диагностика возможна?"))
+        self.assertIn("диагностика возможна",self.ask("Что будет, если питание поступает?"))
+        self.assertIn("проверить питание поступает",self.ask("Диагностика возможна?"))
+        self.ask("Факт: питание поступает")
+        self.assertIn("Логический вывод",self.ask("Диагностика возможна?"))
+        self.assertIn("кабель подключен",self.ask("Почему?"))
     def test_multi_hop_persists_and_proves(self):
         self.ask("SSD является накопителем")
         self.ask("Накопитель является устройством хранения данных")

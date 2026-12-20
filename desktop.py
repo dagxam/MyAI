@@ -260,7 +260,8 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                         practical=practical_guide(q)
                         if practical:
                             result=practical;origin="practical"
-                    inferred=mind_interact(c,q) if result is None else None
+                    from mind import contextual
+                    inferred=(contextual(c,q,previous) or mind_interact(c,q)) if result is None else None
                     if inferred:
                         result=inferred;origin="logic"
                         if result.startswith(("Да, при данных","Нет, согласно","Логический вывод:","Сведения в памяти:")):candidate=result
@@ -342,7 +343,7 @@ def _main():
     root=tk.Tk()
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 1.6 Alpha — локальная нейросеть')
+    root.title('MyAI 1.7 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -771,7 +772,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.6 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.7 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
