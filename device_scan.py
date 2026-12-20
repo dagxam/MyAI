@@ -4,15 +4,14 @@ import ctypes
 from pathlib import Path
 EXT = {'.pdf','.docx','.xlsx','.txt','.md','.csv'}
 SKIP = {'windows','program files','program files (x86)','programdata','appdata','system volume information','$recycle.bin','recovery','local_data','.git','.venv','node_modules','credentials','secrets','passwords','browser','browsers','chrome','firefox','edge','mozilla','ssh','gnupg','onedrive','dropbox','google drive','build','dist','logs','backups','models','__pycache__'}
-def scan_files(education, project, cancelled):
-    roots = [education]
-    if os.name == 'nt':
-        for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ':
-            drive = letter + ':\\'
-            if ctypes.windll.kernel32.GetDriveTypeW(drive) == 3:
-                roots.append(Path(drive))
+def scan_files(education, project, cancelled, folders=()):
+    roots = [education]+list(folders)
     seen = set()
     for base in roots:
+        try:
+            base=Path(base).resolve(strict=True)
+            if base.parent==base or not base.is_dir():continue
+        except OSError:continue
         for folder, dirs, files in os.walk(base, followlinks=False):
             if cancelled():
                 return
@@ -34,7 +33,9 @@ def scan_files(education, project, cancelled):
                 try:
                     if p.is_symlink() or getattr(p.stat(), 'st_file_attributes', 0) & 1024:
                         continue
-                    key = str(p.resolve()).casefold()
+                    resolved=p.resolve()
+                    if not resolved.is_relative_to(base):continue
+                    key = str(resolved).casefold()
                     if key not in seen:
                         seen.add(key)
                         yield p

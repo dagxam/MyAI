@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 # Only disposable build/runtime caches at the installation root.
-EXCLUDE={".venv","__pycache__","build","dist",".pytest_cache"}
+EXCLUDE={".venv","__pycache__","build","dist",".pytest_cache",".myai.instance"}
 BLOCK=1024*1024
 
 class TransferError(RuntimeError):pass

@@ -52,7 +52,8 @@ def respond(q,c,data,previous="",check_confirmed=True):
     from pathlib import PureWindowsPath
     from itertools import chain
     from study import records as study_records
-    records=chain(((path,PureWindowsPath(path).stem,body) for path,body in c.execute("SELECT path,body FROM documents")),study_records(c))
+    from document_index import candidates
+    records=chain(((path,PureWindowsPath(path).stem,body) for path,body in candidates(c,query)),study_records(c))
     ranker=NeuralRanker(data/"ranker.npz")
     selected=compose(query,records,ranker)
     if not selected:

@@ -66,7 +66,7 @@ def similar_repairs(c, question):
         symptom=row[2]
         same=normalize(symptom)==normalize(question)
         # Reuse only specific overlapping symptoms, not generic "ремонт".
-        common=(q & terms(symptom))-{"ремон","компь","ноутб","пробл","помог","сдела","почин"}
+        common=(q & terms(symptom))-{"ремонт","компьютер","ноутбук","проблема","помог","сделать","починить"}
         if same or (topic and category(symptom)==topic) or (len(common)>=2 and overlap(q,symptom)>=.65):
             hits.append(row)
         if len(hits)>=3:break

@@ -36,6 +36,9 @@ def db():
     setup_mind(c)
     from study import setup as setup_study
     setup_study(c)
+    from privacy import setup as setup_privacy
+    from document_index import setup as setup_index
+    setup_privacy(c);setup_index(c)
     return c
 def recorded_activity(name):
     """Keep start and outcome in the local journal even if an operation fails."""
@@ -81,7 +84,9 @@ def extract(p):
 def learn(report, device=False, cancelled=lambda: False):
     if device:
         from device_scan import scan_files
-        paths = scan_files(EDU, ROOT, cancelled)
+        from privacy import folders
+        with db() as c: selected=folders(c)
+        paths = scan_files(EDU, ROOT, cancelled,selected)
     else:
         paths = EDU.rglob('*')
     count = errors = skipped = 0
@@ -103,7 +108,7 @@ def learn(report, device=False, cancelled=lambda: False):
                     continue
                 body = extract(p)
                 if body is not None and body.strip():
-                    c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)',(key,body))
+                    c.execute('INSERT INTO documents(path,body) VALUES (?,?) ON CONFLICT(path) DO UPDATE SET body=excluded.body',(key,body))
                     c.execute('INSERT OR REPLACE INTO file_index VALUES (?,?,?)',(key,stat.st_mtime_ns,stat.st_size))
                     count += 1
                     if count%10==0:report(f'Новых или изменённых документов: {count}')
@@ -122,7 +127,7 @@ def correct(q, a):
         c.execute('INSERT OR REPLACE INTO corrections VALUES (?,?)',(q.strip().lower(),a.strip()))
     return 'Исправлено: '+q
 
-@recorded_activity("Развитие интеллекта")
+@recorded_activity("Проверка логических связей")
 def develop(report, cancelled=lambda:False):
     from mind import sync,review,statistics
     if cancelled():return "Развитие остановлено."
@@ -132,7 +137,7 @@ def develop(report, cancelled=lambda:False):
         checked,found=review(c,DATA,report,cancelled)
         stats=statistics(c)
     if cancelled():return "Развитие остановлено. Выполненная проверка сохранена."
-    return (f"Развитие завершено. Исходных утверждений: {stats['Исходные утверждения']}; "
+    return (f"Проверка завершена. Исходных утверждений: {stats['Исходные утверждения']}; "
             f"логических выводов: {stats['Логические выводы']}; "
             f"противоречивых пар: {stats['Противоречивые пары']}. "
             f"Проверено прежних вопросов: {checked}; новых возможных ответов: {found}. "
@@ -208,6 +213,8 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
     # Commit the question immediately: even an interruption or an exception
     # leaves a recoverable record. Archive records are distinct from facts.
     with db() as c:
+        from privacy import retain
+        retain(c)
         ident=begin_question(c,q)
         if not previous:
             prior=recent_questions(c,exclude=ident,limit=1)
@@ -316,13 +323,26 @@ def knowledge_report():
     rank=NeuralRanker(DATA/'ranker.npz')
     char=TinyLanguage(DATA/'language.npz')
     words=WordLanguage(DATA/'words.npz')
-    return "\n".join(f"{key}: {value}" for key,value in counts.items())+f"\n\nШаги ранжирования: {rank.steps}\nШаги символьной модели: {char.steps}\nШаги словесной модели: {words.steps}\nСловарь: {len(words.vocab)-3} слов\nПоследняя запись словесной модели: {words.backend}\n\nПроцент обучения показывает выполнение текущей задачи, не общий интеллект."
+    from quality import report as quality_report
+    return quality_report(DATA)+"\n\n"+"\n".join(f"{key}: {value}" for key,value in counts.items())+f"\n\nШаги ранжирования: {rank.steps}\nШаги символьной модели: {char.steps}\nШаги словесной модели: {words.steps}\nСловарь: {len(words.vocab)-3} слов\nПоследняя запись словесной модели: {words.backend}\n\nПроцент обучения показывает выполнение текущей задачи, не общий интеллект."
     
 def main():
+    from instance_lock import InstanceLock
+    lock=InstanceLock(ROOT/".myai.instance")
+    if not lock.acquire():
+        from tkinter import messagebox
+        messagebox.showwarning("MyAI","Эта установка MyAI уже запущена.")
+        return
+    try:_main()
+    finally:lock.release()
+
+def _main():
     from tkinter import messagebox, simpledialog, filedialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 1.5 Alpha — локальная нейросеть')
+    from privacy import retain
+    with db() as c:retain(c)
+    root.title('MyAI 1.6 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -460,7 +480,7 @@ def main():
             schedule_auto()
     def toggle_auto():
         if auto.get():
-            if not messagebox.askyesno('Самообучение','Разрешить чтение поддерживаемых документов на фиксированных дисках? Содержимое хранится локально. Веса автоматически обучаются только на папке education и подтверждённых тобой знаниях, если эти данные изменились.'):
+            if not messagebox.askyesno('Самообучение','Разрешить чтение папки education и выбранных в «Приватность» папок? Другие диски не сканируются. Дополнительные папки индексируются, но не используются автоматически для обучения весов. Не добавляй папки с секретами.'):
                 auto.set(False); return
             if busy: schedule_auto()
             else: run_auto()
@@ -496,12 +516,12 @@ def main():
     style.configure('Offline.TButton',background='#b91c1c',foreground='white')
     netbtn=sidebar('Сеть: ВЫКЛ',switch_network)
     netbtn.configure(style='Offline.TButton')
-    ttk.Label(left,text='Прогресс обучения').pack(anchor='w',padx=16,pady=(8,0))
+    ttk.Label(left,text='Ход текущей задачи').pack(anchor='w',padx=16,pady=(8,0))
     ttk.Progressbar(left,variable=progress,maximum=100).pack(fill='x',padx=16,pady=4)
     percent=tk.StringVar(value='0%')
     progress.trace_add('write',lambda *_:percent.set(f'{progress.get():.0f}%'))
     ttk.Label(left,textvariable=percent).pack(anchor='center')
-    tk.Label(left,text='CPU / CUDA (словесная)\nОбучение с нуля',justify='left',bg='#152235',fg='#9fb4d0',font=('Segoe UI',10)).pack(side='bottom',anchor='w',padx=18,pady=16)
+    tk.Label(left,text='CPU / CUDA (словесная)\nЭкспериментальные модели',justify='left',bg='#152235',fg='#9fb4d0',font=('Segoe UI',10)).pack(side='bottom',anchor='w',padx=18,pady=16)
     bottom=ttk.Frame(panel)
     bottom.grid(row=2,column=0,sticky='ew',pady=(12,0))
     bottom.columnconfigure(0,weight=1)
@@ -570,6 +590,90 @@ def main():
         launch("Переношу MyAI…",work,done)
     transferbtn=ttk.Button(panel,text='Перенести MyAI',command=choose_transfer)
     transferbtn.grid(row=0,column=0,sticky='e',pady=(0,12))
+    def privacy_dialog():
+        nonlocal last_question,last_candidate,last_sources
+        if busy:return
+        auto.set(False);schedule_auto()
+        from privacy import list_history,delete_history,retain,get,folders,save_folders,validate_folder
+        dialog=tk.Toplevel(root);dialog.title("Приватность и папки обучения")
+        dialog.geometry("850x600");dialog.minsize(650,480);dialog.transient(root);dialog.grab_set()
+        tabs=ttk.Notebook(dialog);tabs.pack(fill="both",expand=True,padx=12,pady=12)
+        history=ttk.Frame(tabs,padding=10);scans=ttk.Frame(tabs,padding=10)
+        tabs.add(history,text="История");tabs.add(scans,text="Папки самообучения")
+        ttk.Label(history,text="История хранится локально без шифрования. Удаление истории не стирает подтверждённые знания, веса, исходные документы или старые резервные копии.",wraplength=730).pack(anchor="w",pady=6)
+        row=ttk.Frame(history);row.pack(fill="x")
+        ttk.Label(row,text="Срок хранения:").pack(side="left")
+        options={"Без срока":0,"7 дней":7,"30 дней":30,"90 дней":90,"365 дней":365}
+        with db() as c:days=get(c,"retention_days",0)
+        period=ttk.Combobox(row,values=list(options),state="readonly",width=15)
+        period.set(next(k for k,v in options.items() if v==days));period.pack(side="left",padx=8)
+        tree=ttk.Treeview(history,columns=("date","q"),show="headings",selectmode="extended")
+        tree.heading("date",text="Дата");tree.heading("q",text="Вопрос (последние 500)")
+        tree.column("date",width=110,stretch=False);tree.column("q",width=530)
+        tree.pack(fill="both",expand=True,pady=8)
+        details=tk.Text(history,height=5,wrap="word");details.pack(fill="x")
+        def refresh():
+            for item in tree.get_children():tree.delete(item)
+            with db() as c:records=list_history(c)
+            for ident,date,q,a in records:tree.insert("","end",iid=str(ident),values=(date[:10] or "нет даты",q[:260]))
+            details.delete("1.0","end")
+        def selected(_=None):
+            ids=tree.selection()
+            if not ids:return
+            with db() as c:r=c.execute("SELECT question,answer FROM history WHERE rowid=?",(int(ids[0]),)).fetchone()
+            details.delete("1.0","end")
+            if r:details.insert("end","Вопрос: "+r[0]+"\nОтвет: "+r[1])
+        tree.bind("<<TreeviewSelect>>",selected)
+        def refresh_chat():
+            nonlocal last_question,last_candidate,last_sources
+            last_question=None;last_candidate="";last_sources=[]
+            chat.configure(state="normal");chat.delete("1.0","end");chat.configure(state="disabled")
+            with db() as c:recent=list_history(c,10)
+            for _,_,q,a in reversed(recent):log("Вы: "+q,"user");log("MyAI: "+a)
+        def apply_period():
+            with db() as c:retain(c,options[period.get()])
+            refresh();refresh_chat()
+        ttk.Button(row,text="Применить",command=apply_period).pack(side="left")
+        controls=ttk.Frame(history);controls.pack(fill="x",pady=6)
+        def remove(all_rows=False):
+            ids=None if all_rows else tree.selection()
+            if ids is not None and not ids:return
+            if not messagebox.askyesno("Удаление","Удалить "+("всю историю, черновики и сетевой кеш" if all_rows else "выбранные записи и связанные черновики")+"? Вернуть их из этой базы нельзя.",parent=dialog):return
+            with db() as c:
+                delete_history(c,ids)
+                if all_rows:c.execute("DELETE FROM activity_log")
+            refresh();refresh_chat()
+        ttk.Button(controls,text="Удалить выбранное",command=remove).pack(side="left")
+        ttk.Button(controls,text="Очистить историю",command=lambda:remove(True)).pack(side="left",padx=8)
+        refresh()
+        ttk.Label(scans,text="education всегда доступна для обучения. Добавь только нужные папки. Никакого автоматического обхода всего диска. Дополнительные папки — локальный поиск, а не обучение весов.",wraplength=730).pack(anchor="w",pady=8)
+        box=tk.Listbox(scans,selectmode="extended");box.pack(fill="both",expand=True,pady=8)
+        with db() as c:paths=[str(p) for p in folders(c)]
+        for p in paths:box.insert("end",p)
+        def add_folder():
+            path=filedialog.askdirectory(parent=dialog,title="Выбери папку для локального индексирования")
+            if not path:return
+            try:p=str(validate_folder(path))
+            except (OSError,ValueError) as e:messagebox.showerror("Папка",str(e),parent=dialog);return
+            if p not in box.get(0,"end"):box.insert("end",p)
+        def remove_folder():
+            for i in reversed(box.curselection()):box.delete(i)
+        def save_selection():
+            try:
+                with db() as c:save_folders(c,box.get(0,"end"))
+                messagebox.showinfo("Папки","Выбор сохранён. Самообучение выключено — включи его сам.",parent=dialog)
+            except (ValueError,OSError) as exc:messagebox.showerror("Папки",str(exc),parent=dialog)
+        ttk.Button(scans,text="Добавить папку",command=add_folder).pack(side="left",padx=4)
+        ttk.Button(scans,text="Убрать из списка",command=remove_folder).pack(side="left",padx=4)
+        ttk.Button(scans,text="Сохранить выбор",command=save_selection).pack(side="left",padx=4)
+        def purge_index():
+            if not messagebox.askyesno("Индекс","Удалить из локальной базы все материалы, ранее найденные вне education? Исходные файлы не удаляются. История и подтверждённые знания очищаются отдельно.",parent=dialog):return
+            from privacy import purge_external
+            with db() as c:n=purge_external(c)
+            messagebox.showinfo("Индекс",f"Удалено записей: {n}.",parent=dialog)
+        ttk.Button(scans,text="Очистить внешний индекс",command=purge_index).pack(side="left",padx=4)
+    privacybtn=ttk.Button(panel,text='Приватность',command=privacy_dialog)
+    privacybtn.grid(row=0,column=0,sticky='e',padx=(0,145),pady=(0,12))
     def send(event=None):
         nonlocal last_question,last_candidate,last_sources
         q=entry.get().strip()
@@ -582,6 +686,10 @@ def main():
             return
         old=last_question or ""
         online=network.get()
+        from privacy import sensitive
+        if sensitive(q):
+            if not messagebox.askyesno("Чувствительные данные","Запрос может содержать личные данные или секрет. Продолжить только локально? Запрос будет сохранён в истории без шифрования.",parent=root):return
+            online=False
         def show(result):
             nonlocal last_candidate,last_sources
             a,last_candidate,last_sources=result
@@ -605,6 +713,8 @@ def main():
         if busy or not last_question: return
         a=simpledialog.askstring('Обучение на исправлении','Правильный ответ:',parent=root)
         if a and a.strip():
+            from privacy import sensitive
+            if sensitive(a) and not messagebox.askyesno("Чувствительные данные","Исправление может попасть в память и веса нейросети. Сохранить его?",parent=root):return
             correct(last_question,a)
             last_candidate=a.strip();last_sources=[]
             log('Исправление сохранено: '+a,'status')
@@ -647,6 +757,8 @@ def main():
         if not outcome:
             messagebox.showwarning('Опыт ремонта','Укажи: помогло, не помогло или неизвестно.')
             return
+        from privacy import sensitive
+        if sensitive(' '.join((symptom,device,action))) and not messagebox.askyesno('Чувствительные данные','Запись будет храниться локально без шифрования. Сохранить?',parent=root):return
         try:
             ident=record_repair(symptom,device,action,outcome)
         except Exception as exc:
@@ -655,33 +767,43 @@ def main():
         log(f'Опыт ремонта №{ident} сохранён. Теперь его можно использовать при похожей проблеме.','status')
     repairbtn=ttk.Button(actions,text='Опыт ремонта',command=repair_entry)
     repairbtn.pack(side='left',padx=3)
-    developbtn=sidebar('Развивать интеллект',lambda:launch('Развиваю интеллект…',lambda:develop(report,stop_scan.is_set)))
+    developbtn=sidebar('Проверить знания',lambda:launch('Проверяю связи знаний…',lambda:develop(report,stop_scan.is_set)))
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 1.5 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 1.6 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
             messagebox.showinfo('Обновление','Дождись завершения обучения или останови его.')
             return
-        if not (ROOT/'update.bat').is_file():
-            messagebox.showerror('Обновление','Не найден update.bat.')
-            return
-        if messagebox.askyesno('Обновление','Закрыть MyAI и загрузить обновление из GitHub?'):
+        script=ROOT/"maintenance.py"
+        if not script.is_file():
+            messagebox.showerror("Обновление","Не найден maintenance.py.");return
+        import hashlib,shutil
+        if getattr(sys,"frozen",False):
+            trusted=Path(sys._MEIPASS)/"trusted"/"maintenance.py"
+            if not trusted.is_file() or hashlib.sha256(trusted.read_bytes()).digest()!=hashlib.sha256(script.read_bytes()).digest():
+                messagebox.showerror("Обновление","Локальный скрипт обслуживания отличается от встроенной проверенной копии. Обновление остановлено. Проверь исходники в GitHub Desktop.");return
+        python=ROOT/".venv"/"Scripts"/"python.exe"
+        command=[str(python)] if python.is_file() else ([shutil.which("py.exe"),"-3"] if shutil.which("py.exe") else [shutil.which("python.exe") or ""])
+        if not command[0]:
+            messagebox.showerror("Обновление","Для сборки обновления нужен Python 3.11–3.14.");return
+        if messagebox.askyesno("Обновление","Проверить ожидаемый коммит GitHub, закрыть MyAI и собрать обновление?"):
             try:
                 env=os.environ.copy()
-                env['PYINSTALLER_RESET_ENVIRONMENT']='1'
-                if os.name=='nt' and getattr(sys,'frozen',False):
+                env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+                env["PYTHONUTF8"]="1"
+                if os.name=="nt" and getattr(sys,"frozen",False):
                     import ctypes
                     ctypes.windll.kernel32.SetDllDirectoryW(None)
-                subprocess.Popen(['cmd.exe','/d','/c','update.bat'],cwd=str(ROOT),creationflags=subprocess.CREATE_NEW_CONSOLE,env=env)
+                subprocess.Popen(command+["-I",str(script),"update"],cwd=str(ROOT),creationflags=subprocess.CREATE_NEW_CONSOLE,env=env)
             except OSError as e:
-                messagebox.showerror('Обновление',str(e)); return
+                messagebox.showerror("Обновление",str(e));return
             close()
     updatebtn=ttk.Button(footer,text='Обновить',command=update_app)
     updatebtn.pack(side='right')
-    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn,developbtn,transferbtn)
+    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn,developbtn,transferbtn,privacybtn)
     def buttons_state(state):
         for b in activebuttons: b.configure(state=state)
     def close():
@@ -693,7 +815,7 @@ def main():
         closing=True
         root.destroy()
     root.protocol('WM_DELETE_WINDOW',close)
-    log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта». Напиши «Обучись в сети: PHP», чтобы изучить тему, или нажми «Развивать интеллект» для повторной проверки прежних вопросов.','status')
+    log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта». Напиши «Обучись в сети: PHP», чтобы изучить тему, или нажми «Проверить знания» для повторной проверки прежних вопросов.','status')
     try:
         with db() as c:
             recent=c.execute('SELECT question,answer FROM history ORDER BY rowid DESC LIMIT 10').fetchall()

@@ -15,3 +15,5 @@ __pycache__/
 /memory.json
 
 /projects/
+
+/.myai.instance

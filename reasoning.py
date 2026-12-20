@@ -1,5 +1,6 @@
 """Small, grounded answer composer; never treats text as executable instructions."""
 import re
+from functools import lru_cache
 from difflib import SequenceMatcher
 from collections import Counter
 
@@ -9,24 +10,44 @@ def normalize(text):
     return " ".join(re.findall(r"[а-яa-z0-9]+", text.lower().replace("ё","е")))
 
 def terms(text):
-    return set(w[:5] if len(w)>5 else w for w in normalize(text).split() if w not in STOP and len(w)>1)
+    return set(w for w in normalize(text).split() if w not in STOP and len(w)>1)
+
+@lru_cache(maxsize=16384)
+def trigrams(word):
+    padded="^"+word+"$"
+    return {padded[i:i+3] for i in range(len(padded)-2)}
+
+@lru_cache(maxsize=32768)
+def token_similarity(a,b):
+    if a==b:return 1.
+    # Recognize simple case/adjective endings on whole Russian words, without
+    # reducing unrelated words to a fixed-length prefix.
+    def stem(w):
+        if not re.fullmatch(r"[а-я]+",w):return w
+        for ending in ("ыми","ими","ого","ему","ому","ая","яя","ую","юю","ой","ей","ые","ие","ых","их","ом","ем","ами","ями","а","я","у","ю","ы","и","е","о"):
+            if w.endswith(ending) and len(w)-len(ending)>=4:return w[:-len(ending)]
+        return w
+    if stem(a)==stem(b) and len(stem(a))>=4:return .88
+    if min(len(a),len(b))<4 or abs(len(a)-len(b))>3:return 0.
+    ga,gb=trigrams(a),trigrams(b)
+    dice=2*len(ga&gb)/max(1,len(ga)+len(gb))
+    edit=SequenceMatcher(None,a,b).ratio()
+    score=.55*dice+.45*edit
+    # Similar prefixes alone are insufficient; one plausible inflection or typo.
+    return min(.89,score+.08) if score>=.69 and edit>=.8 else 0.
 
 def overlap(query, candidate):
-    """Match inflections and an occasional typo, not unrelated short words."""
-    q=terms(query) if isinstance(query,str) else query
+    q=terms(query) if isinstance(query,str) else set(query)
     c=terms(candidate)
-    exact=q & c
-    fuzzy=0
-    used=set(exact)
-    for word in q-exact:
-        if len(word)<4: continue
-        options=[(SequenceMatcher(None,word,x).ratio(),x) for x in c-used if len(x)>=4 and abs(len(word)-len(x))<=1]
-        if options:
-            score, match=max(options)
-            if score>=.8:
-                fuzzy+=.75
-                used.add(match)
-    return (len(exact)+fuzzy)/max(1,len(q))
+    exact=q&c
+    remaining=c-exact
+    pairs=sorted(((token_similarity(a,b),a,b) for a in q-exact for b in remaining),reverse=True)
+    total=float(len(exact));used=set();used_q=set()
+    for score,a,b in pairs:
+        if score<=0:break
+        if a not in used_q and b not in used:
+            total+=score;used_q.add(a);used.add(b)
+    return total/max(1,len(q))
 
 def split_sentences(body):
     for line in re.split(r"\n+|(?<=[.!?])\s+(?=[А-ЯA-ZЁ0-9«])",body):
@@ -37,7 +58,7 @@ def split_sentences(body):
 def compose(question, records, ranker=None, limit=3):
     """records = (source, title, body). Rank relevant sentences + adjacent
     sentences, remove near duplicates, retain source references. No new facts."""
-    q=terms(question)
+    q=terms(re.sub(r"^как работает\s+", "", normalize(question)))
     if not q: return []
     pool=[]
     procedural=bool(re.search(r"\bкак\s+(?:созда\w*|сдела\w*|настро\w*|откры\w*|установ\w*|исправ\w*|добав\w*|удал\w*)",normalize(question)))
@@ -54,7 +75,7 @@ def compose(question, records, ranker=None, limit=3):
             contextual=title_score if title else 0
             coverage=max(own, .65*own+.35*context, .55*contextual+.45*own)
             if procedural and focus and overlap(focus,s)<.6:continue
-            if coverage>=.54 and (own>0 or contextual>=.95):
+            if coverage>=(.70 if len(q)==1 else .58) and (own>0 or contextual>=.95):
                 score=coverage+.07*own+.04*contextual
                 pool.append((score,source,s))
         if len(pool)>160:

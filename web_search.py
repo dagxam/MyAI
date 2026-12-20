@@ -88,7 +88,7 @@ def query_from(q):
     return None
 
 def private_query(q):
-    return bool(re.search(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|[A-Za-z]:[\\/]|(?:\+?\d[\s().-]*){10,}|\b(?:пароль|паспорт|снилс|личн\w* данн\w*|мой адрес|моя фамилия)\b",q,re.I))
+    return bool(re.search(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|[A-Za-z]:[\\/]|(?:\+?\d[\s().-]*){10,}|\b(?:пароль|паспорт|снилс|личн\w* данн\w*|мой адрес|моя фамилия|api\s*key|токен|пин-код|cvv|приватн\w* ключ\w*|банковск\w* карт\w*)\b",q,re.I))
 
 def retrieve(query):
     if private_query(query):return [],["Запрос с личными данными не отправлен."]
