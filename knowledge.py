@@ -1,7 +1,8 @@
 """Separate approved knowledge and unverified search result cache."""
 import json
 from datetime import datetime, timezone
-from reasoning import normalize, terms, overlap
+from reasoning import normalize
+from understanding import equivalent
 
 def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS approved_knowledge (question TEXT PRIMARY KEY, answer TEXT NOT NULL, sources TEXT NOT NULL, confirmed_at TEXT NOT NULL)")
@@ -25,15 +26,13 @@ def approve(c, question, answer, sources=()):
 def best_confirmed(c,question):
     setup(c)
     key=normalize(question)
-    q=terms(question)
     matches=[]
     for table in ("corrections","approved_knowledge"):
         cols="question,answer" if table=="corrections" else "question,answer,sources"
         for row in c.execute("SELECT "+cols+" FROM "+table+" ORDER BY rowid DESC LIMIT 2000"):
             old,answer=row[:2]
-            if key==normalize(old): score=2.
-            elif q and len(q)==len(terms(old)) and overlap(q,old)>=.95 and overlap(old,q)>=.95: score=1.
-            else: continue
+            score=equivalent(question,old)
+            if not score:continue
             # Explicit correction takes precedence.
             matches.append((score,table=="corrections",answer,json.loads(row[2]) if len(row)>2 else []))
     if not matches:return None

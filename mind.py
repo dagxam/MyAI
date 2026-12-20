@@ -13,7 +13,9 @@ from reasoning import normalize
 LIMIT=1800
 MAX_DERIVED=2500
 MAX_DEPTH=4
-RELATIONS={"type":"является","location":"находится в","part":"входит в состав"}
+RELATIONS={"type":"является","location":"находится в","part":"входит в состав",
+           "order_age":"старше","order_size":"больше","order_height":"выше"}
+TRANSITIVE={"type","location","part"}
 
 def setup(c):
     c.execute("""CREATE TABLE IF NOT EXISTS mind_claims(
@@ -53,6 +55,9 @@ def parse(text,plain=False):
     s=text.strip().rstrip(".! ").strip()
     if not s or len(s)>260 or "?" in s or "\n" in s or UNCERTAIN.search(s):return None
     if normalize(s).split()[:1] and normalize(s).split()[0] in {"кто","что","какой","какая","какие","какое","когда","где","почему","зачем","сколько","как","является","следует","верно","правда"}:return None
+    from ordering import claim as comparison
+    compared=comparison(s)
+    if compared:return compared
     for relation,regex in PATTERNS:
         m=re.fullmatch(regex,s,re.I)
         if not m:continue
@@ -182,11 +187,11 @@ def closure(c):
         graph=defaultdict(list)
         snapshot=list(proofs.items())
         for (a,r,b,p),proof in snapshot:
-            if p==1 and r in RELATIONS and valid(proof):graph[(r,a)].append((b,proof))
+            if p==1 and r in TRANSITIVE and valid(proof):graph[(r,a)].append((b,proof))
         attempts=0
         for (a,r,b,p),first in snapshot:
             if attempts>=20000 or len(proofs)>=LIMIT+MAX_DERIVED:break
-            if p!=1 or r not in RELATIONS or not valid(first):continue
+            if p!=1 or r not in TRANSITIVE or not valid(first):continue
             for dest,second in graph.get((r,b),()):
                 attempts+=1
                 if attempts>=20000 or len(proofs)>=LIMIT+MAX_DERIVED:break
@@ -204,6 +209,9 @@ def explain(p):
 
 def query(c,q,graph=None):
     """Return a supported logical answer, or None to allow normal retrieval."""
+    from ordering import query as compare
+    result=compare(c,q)
+    if result is not None:return result
     key=normalize(q)
     yes=re.match(r"^(?:следует ли|верно ли|правда ли)(?:\s*,?\s*что)?\s+(.+)",q.strip().rstrip("?"),re.I)
     if yes:parsed=parse(yes[1].lstrip(" ,:"),plain=True)

@@ -100,7 +100,8 @@ def recalled_answer(c,question,exclude=0):
                       WHERE h.rowid<>? AND (m.origin IN ('web','documents') OR m.history_id IS NULL)
                       ORDER BY h.rowid DESC""",(exclude,))
     for ident,q,a,date,state,origin in rows:
-        if normalize(q)!=normalize(question) or state not in ("done","legacy"):continue
+        from understanding import equivalent
+        if equivalent(q,question)<.88 or state not in ("done","legacy"):continue
         if origin=="recall" or not a:continue
         if origin not in ("web","documents") and not a.startswith(("По найденным материалам:","В изученных материалах:")):continue
         if "Характеристики устройства" in a:continue

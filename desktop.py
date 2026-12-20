@@ -220,6 +220,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             prior=recent_questions(c,exclude=ident,limit=1)
             previous=prior[0][1] if prior else ""
     learned=0
+    report('Анализирую запрос и проверяю локальную память…')
     try:
         if transfer_request(q)[0]:
             result="Я могу перенести всю установку на другой диск. В окне MyAI нажми «Перенести MyAI» и выбери папку назначения."
@@ -270,8 +271,10 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             if result is None:
                 query=query_from(q)
                 context_topic=prior_topic(c,ident) if followup(q) else None
-                local_q=context_topic or q
-                result=respond(local_q,c,DATA,previous,check_confirmed=bool(context_topic)) if query is None else 'Для поиска включи сеть.'
+                from understanding import context_question
+                expanded=context_question(q,prior_topic(c,ident) or previous) if query is None and not context_topic else None
+                local_q=context_topic or expanded or q
+                result=respond(local_q,c,DATA,previous,check_confirmed=bool(context_topic or expanded)) if query is None else 'Для поиска включи сеть.'
                 unknown=result.startswith('Не нашёл достаточно')
                 origin="documents" if result.startswith('В изученных материалах:') else "local"
                 if unknown and context_topic:
@@ -280,13 +283,27 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                         result="Продолжим тему «"+context_topic+"».\n"+remembered;unknown=False;origin="recall"
                     else:
                         result="Могу продолжить тему «"+context_topic+"». Уточни, какой именно момент тебе объяснить.";unknown=False
+                if unknown and expanded:
+                    remembered=recalled_answer(c,expanded,exclude=ident)
+                    if remembered:
+                        result=remembered;unknown=False;origin="recall"
+                    else:
+                        # Rewritten questions may contain private history. Ask
+                        # for an explicit new question before any web request.
+                        result="Понимаю, что речь идёт о предыдущей теме. В локальных знаниях ответа нет. Напиши вопрос с названием предмета, и смогу поискать сведения."
+                        unknown=False;origin="unresolved"
                 guide=repair_reply(q) if query is None and unknown else None
                 past=repair_context(c,q) if query is None else None
                 if unknown and (guide or past):
                     result="\n\n".join(x for x in (guide,past) if x)
                     origin="repair"
                 elif online and (query is not None or unknown):
-                    result,candidate,sources,records=search(q if query is None else query,NeuralRanker(DATA/"ranker.npz"))
+                    from privacy import sensitive
+                    report("Анализирую вопрос и ищу подходящие источники…")
+                    if sensitive(q) or sensitive(q if query is None else query):
+                        result,candidate,sources,records="Запрос может содержать личные данные. Не отправляю его в сеть. Уточни публичную тему.","",[],[]
+                    else:
+                        result,candidate,sources,records=search(q if query is None else query,NeuralRanker(DATA/"ranker.npz"))
                     if records:cache(c,q,records)
                     from learning_loop import learn_from_search
                     learned=learn_from_search(c,q if query is None else query,records,candidate)
@@ -366,7 +383,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 2.3 Alpha — локальная нейросеть')
+    root.title('MyAI 2.4 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -798,7 +815,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 2.3 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.4 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:

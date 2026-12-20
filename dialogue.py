@@ -42,7 +42,8 @@ def respond(q,c,data,previous="",check_confirmed=True):
     if key in {"здравствуй","здравствуйте","добрый день","доброе утро","добрый вечер","прив","превет"}: return "Привет! Чем могу помочь?"
     for question,answer in STARTER:
         if normalize(question)==key: return answer
-    result=calculate(q)
+    from calculation import reply as calculate_words
+    result=calculate_words(q) or calculate(q)
     if result is not None: return result
     # Use explicit local facts only where the question contains a matching topic.
     query=q

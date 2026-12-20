@@ -58,6 +58,8 @@ def split_sentences(body):
 def compose(question, records, ranker=None, limit=3):
     """records = (source, title, body). Rank relevant sentences + adjacent
     sentences, remove near duplicates, retain source references. No new facts."""
+    from understanding import analyze,supports
+    intent=analyze(question).intent
     q=terms(re.sub(r"^как работает\s+", "", normalize(question)))
     if not q: return []
     pool=[]
@@ -68,6 +70,7 @@ def compose(question, records, ranker=None, limit=3):
         title_score=overlap(q,title)
         direct=[overlap(q,s) for s in sentences]
         for j,s in enumerate(sentences):
+            if not supports(intent,s):continue
             own=direct[j]
             context=max(direct[max(0,j-1):j+2],default=0)
             # Topic of titled web article can establish subject; unrelated local
