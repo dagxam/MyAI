@@ -96,7 +96,7 @@ class NeuralRanker:
             grad=x.T@gu+y.T@gv
             self.w-=0.08*np.clip(grad,-1,1)
             self.steps+=1
-            if (step+1)%20==0: report(f"Нейронное ранжирование: {step+1}/{steps}, loss {loss:.3f}")
+            if (step+1)%20==0: report(f"Нейронное ранжирование: {100*(step+1)//steps}%, loss {loss:.3f}")
         if loss is not None and np.isfinite(self.w).all(): atomic_save(self.path,w=self.w,steps=self.steps)
         return loss
     def scores(self,question,candidates):
@@ -146,7 +146,7 @@ class TinyLanguage:
             for param,grad in ((self.e,grad_e),(self.w,z.T@dh),(self.b,dh.sum(axis=0)),(self.o,h.T@p),(self.c,p.sum(axis=0))):
                 param-=lr*np.clip(grad,-1,1)
             self.steps+=1
-            if (i+1)%25==0: report(f"Языковая модель: {i+1}/{steps}, loss {loss:.3f}")
+            if (i+1)%25==0: report(f"Языковая модель: {100*(i+1)//steps}%, loss {loss:.3f}")
         arrays={k:getattr(self,k) for k in ("e","w","b","o","c")}
         if loss is not None and all(np.isfinite(v).all() for v in arrays.values()): atomic_save(self.path,steps=self.steps,**arrays)
         return loss

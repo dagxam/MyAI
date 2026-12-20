@@ -87,38 +87,9 @@ def train(report, cancelled=lambda:False):
     return train_models(DATA,docs,corrections,report,cancelled)
 
 def answer(q, previous=""):
-    from neural_core import features, similarity
-    from neural_model import NeuralRanker, STARTER, passages, tokens
-    import heapq
-    normal=q.strip().lower().rstrip("?!., ")
-    words=features(q)
-    if previous and len(tokens(q))<3:
-        words.update(features(previous))
+    from dialogue import respond
     with db() as c:
-        c.execute('CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)')
-        saved=c.execute('SELECT answer FROM corrections WHERE question=?',(q.strip().lower(),)).fetchone()
-        if saved:
-            result=saved[0]+"\nИсточник: твоё исправление"
-        elif normal in dict(STARTER):
-            result=dict(STARTER)[normal]
-        else:
-            candidates=[]
-            for path, body in c.execute('SELECT path,body FROM documents'):
-                for line in passages(body):
-                    score=similarity(words,features(line))
-                    if score>0:
-                        item=(score,path,line)
-                        if len(candidates)<24: heapq.heappush(candidates,item)
-                        elif item>candidates[0]: heapq.heapreplace(candidates,item)
-            if not candidates:
-                result="Пока не нашёл подтверждённого ответа. Добавь источник или исправь мой ответ."
-            else:
-                ranker=NeuralRanker(DATA/'ranker.npz')
-                # Neural ranking refines grounded lexical candidates; no generated facts.
-                scores=ranker.scores(q+" "+previous if len(tokens(q))<3 else q,[x[2] for x in candidates])
-                i=max(range(len(candidates)),key=lambda i: candidates[i][0]+0.30*float(scores[i]))
-                _,path,line=candidates[i]
-                result=f"По имеющимся материалам: {line}\nИсточник: {path}"
+        result=respond(q,c,DATA,previous)
         c.execute('INSERT INTO history VALUES (?,?)',(q,result))
         return result
 
@@ -126,7 +97,7 @@ def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 0.6.1 Alpha — локальная нейросеть')
+    root.title('MyAI 0.7 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(760,470)
     root.configure(bg='#101827')
@@ -301,11 +272,11 @@ def main():
             from neural_model import TinyLanguage
             return TinyLanguage(DATA/'language.npz').generate(prompt)
         launch('Генерирую экспериментальный текст…',generate,lambda a:(log('Эксперимент (не фактологический ответ): '+a,'status'),status.set('Готов к работе')))
-    genbtn=ttk.Button(actions,text='Эксперимент: генерация',command=experimental)
+    genbtn=ttk.Button(actions,text='Тест языковой модели',command=experimental)
     genbtn.pack(side='left',padx=8)
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 0.6.1 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 0.7 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=390).pack(side='left',padx=12)
     def update_app():
         if busy:
