@@ -144,14 +144,14 @@ def build(launch=False):
     say("Installing build dependencies...")
     run([py,"-m","pip","install","-r","requirements-desktop.txt"])
     say("Testing neural network before building...")
-    run([py,"-m","unittest","-v","test_neural_model","test_maintenance"])
+    run([py,"-m","unittest","-v","test_neural_model","test_maintenance","test_v1"])
     # A unique staging directory prevents accidentally copying an old dist EXE.
     stage=ROOT/"build"/("release-"+str(time.time_ns()))
     dist=stage/"dist"
     stage.mkdir(parents=True)
     say("Building a fresh MyAI.exe. This may take several minutes.")
     run([py,"-m","PyInstaller","--noconfirm","--clean","--onefile","--windowed",
-         "--name","MyAI","--distpath",dist,"--workpath",stage/"work","--specpath",stage,
+         "--exclude-module","cupy","--name","MyAI","--distpath",dist,"--workpath",stage/"work","--specpath",stage,
          str(ROOT/"desktop.py")])
     exe=dist/"MyAI.exe"
     if not exe.is_file() or exe.stat().st_size==0:

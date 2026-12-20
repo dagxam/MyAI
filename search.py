@@ -1,22 +1,4 @@
-
-from ddgs import DDGS
-
-
+"""Legacy explicit network-search entry point."""
 def search_web(query):
-
-    result_text = ""
-
-    with DDGS() as ddgs:
-
-        results = ddgs.text(query, max_results=5)
-
-        for r in results:
-
-            result_text += f"""
-Название: {r.get('title','')}
-Ссылка: {r.get('href','')}
-Описание: {r.get('body','')}
-
-"""
-
-    return result_text
+    from web_search import search
+    return search(query)[0]

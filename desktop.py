@@ -19,6 +19,8 @@ def db():
     c = sqlite3.connect(DATA / 'knowledge.sqlite3')
     c.execute('CREATE TABLE IF NOT EXISTS documents (path TEXT PRIMARY KEY, body TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS history (question TEXT, answer TEXT)')
+    from knowledge import setup
+    setup(c)
     return c
 def extract(p):
     ext = p.suffix.lower()
@@ -45,35 +47,45 @@ def learn(report, device=False, cancelled=lambda: False):
         paths = scan_files(EDU, ROOT, cancelled)
     else:
         paths = EDU.rglob('*')
-    count = errors = 0
+    count = errors = skipped = 0
     with db() as c:
+        c.execute('CREATE TABLE IF NOT EXISTS file_index (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)')
         for p in paths:
             if cancelled():
                 break
             if not p.is_file() or p.is_symlink() or (not device and not p.resolve().is_relative_to(EDU.resolve())):
                 continue
             try:
-                if p.stat().st_size > 20 * 1024 * 1024:
+                stat=p.stat()
+                if stat.st_size > 20 * 1024 * 1024:
+                    continue
+                key=str(p.relative_to(EDU)) if p.is_relative_to(EDU) else str(p)
+                old=c.execute('SELECT mtime,size FROM file_index WHERE path=?',(key,)).fetchone()
+                if old==(stat.st_mtime_ns,stat.st_size):
+                    skipped+=1
                     continue
                 body = extract(p)
                 if body is not None and body.strip():
-                    c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)', (str(p.relative_to(EDU)) if p.is_relative_to(EDU) else str(p),body))
+                    c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)',(key,body))
+                    c.execute('INSERT OR REPLACE INTO file_index VALUES (?,?,?)',(key,stat.st_mtime_ns,stat.st_size))
                     count += 1
+                    if count%10==0:report(f'Новых или изменённых документов: {count}')
                     c.commit()
             except Exception as e:
                 errors += 1
                 report(f'{p.name}: {e}')
-    return f'Обработано: {count}. Ошибок: {errors}.'
+    return f'Новых/изменённых: {count}; без изменений: {skipped}; ошибок: {errors}.'
 def correct(q, a):
     with db() as c:
         c.execute('CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)')
         c.execute('INSERT OR REPLACE INTO corrections VALUES (?,?)',(q.strip().lower(),a.strip()))
 
-def train(report, cancelled=lambda:False):
-    from neural_model import train_models
+def train(report, cancelled=lambda:False, only_changed=False):
+    from neural_model import train_models, STARTER
+    from training_backend import train_words
+    from knowledge import training_pairs
     with db() as c:
-        c.execute('CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)')
-        corrections=c.execute('SELECT question,answer FROM corrections ORDER BY rowid DESC LIMIT 250').fetchall()
+        corrections=training_pairs(c)
         # Explicit training materials only. Wide disk scans remain searchable,
         # but their contents are not incorporated into model weights automatically.
         docs=[]
@@ -84,26 +96,55 @@ def train(report, cancelled=lambda:False):
             docs.append(body)
             total+=len(body)
             if total>=240000 or len(docs)>=100: break
-    return train_models(DATA,docs,corrections,report,cancelled)
+    import hashlib,json
+    revision=hashlib.sha256(json.dumps([docs,corrections],ensure_ascii=False).encode('utf-8')).hexdigest()
+    marker=DATA/'training_revision.txt'
+    if only_changed and marker.is_file() and (DATA/'words.npz').is_file() and marker.read_text(encoding='utf-8')==revision:
+        return 'Новых учебных данных нет. Память актуальна.'
+    status=train_models(DATA,docs,corrections,report,cancelled)
+    if cancelled():return 'Обучение остановлено. Выполненные шаги сохранены.'
+    corpus="\n".join("вопрос: "+q+" ответ: "+a for q,a in corrections+STARTER)+"\n"+"\n".join(docs)
+    words=train_words(ROOT,DATA,corpus,report,cancelled)
+    if cancelled():return 'Обучение остановлено. Выполненные шаги сохранены.'
+    marker.write_text(revision,encoding='utf-8')
+    return status+f" • словесная модель: {words.steps} шагов, {len(words.vocab)-3} слов, {words.backend}"
 
-def answer(q, previous="", online=False):
+
+def answer(q, previous="", online=False, details=False):
     from dialogue import respond
+    from web_search import query_from, search
+    from knowledge import cache
+    from neural_model import NeuralRanker
     with db() as c:
-        from web_search import query_from, search
         query=query_from(q)
         result=respond(q,c,DATA,previous) if query is None else 'Для поиска включи сеть.'
+        candidate=""; sources=[]
         if online and (query is not None or result.startswith('Не нашёл достаточно')):
-            result=search(query or q)
+            result,candidate,sources,records=search(q if query is None else query,NeuralRanker(DATA/"ranker.npz"))
+            if records:cache(c,q,records)
+        elif query is None and not result.startswith(('Не нашёл достаточно','Уточни,','Сохранил')):
+            candidate=result
         c.execute('INSERT INTO history VALUES (?,?)',(q,result))
-        return result
+        return (result,candidate,sources) if details else result
 
+def knowledge_report():
+    from knowledge import stats
+    from neural_model import NeuralRanker,TinyLanguage
+    from word_model import WordLanguage
+    with db() as c:
+        counts=stats(c)
+    rank=NeuralRanker(DATA/'ranker.npz')
+    char=TinyLanguage(DATA/'language.npz')
+    words=WordLanguage(DATA/'words.npz')
+    return "\n".join(f"{key}: {value}" for key,value in counts.items())+f"\n\nШаги ранжирования: {rank.steps}\nШаги символьной модели: {char.steps}\nШаги словесной модели: {words.steps}\nСловарь: {len(words.vocab)-3} слов\nПоследняя запись словесной модели: {words.backend}\n\nПроцент обучения показывает выполнение текущей задачи, не общий интеллект."
+    
 def main():
     from tkinter import messagebox, simpledialog
     import queue
     root=tk.Tk()
-    root.title('MyAI 0.9 Alpha — локальная нейросеть')
+    root.title('MyAI 1.0 Alpha — локальная нейросеть')
     root.geometry('1100x720')
-    root.minsize(760,470)
+    root.minsize(900,620)
     root.configure(bg='#101827')
     root.columnconfigure(1,weight=1)
     root.rowconfigure(0,weight=1)
@@ -150,17 +191,21 @@ def main():
     network=tk.BooleanVar(value=False)
     progress=tk.DoubleVar(value=0)
     last_question=None
+    last_candidate=''
+    last_sources=[]
     worker_thread=None
     closing=False
+    training_job=False
     def report(s):
         messages.put(('report',str(s)))
     def launch(label,fn,done=None):
-        nonlocal busy,worker_thread
+        nonlocal busy,worker_thread,training_job
         if busy:
             status.set('Сначала дождись завершения текущей задачи.')
             return False
         busy=True
-        progress.set(0)
+        training_job=any(x in label for x in ('Обучаю','Изучаю папку','Самообучение'))
+        if training_job:progress.set(0)
         status.set(label)
         stop_scan.clear()
         buttons_state('disabled')
@@ -183,10 +228,13 @@ def main():
                     match=re.search(r'(\d+)%',payload)
                     if match:
                         value=int(match.group(1))
-                        progress.set(value/2 if 'ранжирование' in payload else 50+value/2)
+                        if training_job:
+                            start=0 if 'ранжирование' in payload else (66.6667 if 'Словесная' in payload else 33.3333)
+                            progress.set(min(100,start+value/3))
                 else:
                     value,done,error=payload
                     busy=False
+                    if training_job and not error and not stop_scan.is_set():progress.set(100)
                     buttons_state('normal')
                     if error:
                         status.set('Ошибка: '+error)
@@ -205,13 +253,16 @@ def main():
     def learn_and_train():
         report(learn(report,cancelled=stop_scan.is_set))
         if stop_scan.is_set(): return 'Обучение остановлено.'
-        report('Обучаю нейросети на CPU…')
+        report('Обучаю собственные нейросети…')
         return train(report,stop_scan.is_set)
     def device_cycle():
         with db() as c:
             info=f'Операционная система: {platform.system()} {platform.release()}\nАрхитектура: {platform.machine()}\nПроцессор: {platform.processor() or "Не определён"}\nЛогических процессоров: {os.cpu_count()}'
             c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)',('Характеристики устройства',info))
-        return learn(report,device=True,cancelled=stop_scan.is_set)
+        scan=learn(report,device=True,cancelled=stop_scan.is_set)
+        if stop_scan.is_set():return scan+' Сканирование остановлено.'
+        report(scan+' Проверяю учебные данные…')
+        return scan+' '+train(report,stop_scan.is_set,only_changed=True)
     def schedule_auto():
         nonlocal auto_job
         if auto_job is not None:
@@ -222,12 +273,12 @@ def main():
         nonlocal auto_job
         auto_job=None
         if auto.get() and not busy:
-            launch('Сканирую локальные документы…',device_cycle)
+            launch('Самообучение: сканирую документы…',device_cycle)
         elif auto.get():
             schedule_auto()
     def toggle_auto():
         if auto.get():
-            if not messagebox.askyesno('Самообучение','Разрешить чтение поддерживаемых документов на фиксированных дисках? Содержимое хранится локально. Автоматическое сканирование не обучает веса на личных файлах.'):
+            if not messagebox.askyesno('Самообучение','Разрешить чтение поддерживаемых документов на фиксированных дисках? Содержимое хранится локально. Веса автоматически обучаются только на папке education и подтверждённых тобой знаниях, если эти данные изменились.'):
                 auto.set(False); return
             if busy: schedule_auto()
             else: run_auto()
@@ -249,7 +300,7 @@ def main():
     ttk.Checkbutton(left,text='Самообучение',variable=auto,command=toggle_auto).pack(anchor='w',padx=16,pady=(14,4))
     sidebar('Остановить',stop)
     def toggle_network():
-        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку текущего вопроса в Википедию и Open Library, если нужен сетевой поиск? Документы и память не отправляются.'):
+        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку текущего вопроса в Википедию, DuckDuckGo и при необходимости Open Library? Веб-результаты непроверенные. Документы и память не отправляются.'):
             network.set(False)
         netbtn.configure(text='Сеть: ВКЛ' if network.get() else 'Сеть: ВЫКЛ',style='Online.TButton' if network.get() else 'Offline.TButton')
     def switch_network():
@@ -264,20 +315,27 @@ def main():
     percent=tk.StringVar(value='0%')
     progress.trace_add('write',lambda *_:percent.set(f'{progress.get():.0f}%'))
     ttk.Label(left,textvariable=percent).pack(anchor='center')
-    tk.Label(left,text='Нейросети: CPU\nМодели обучаются с нуля',justify='left',bg='#152235',fg='#9fb4d0',font=('Segoe UI',10)).pack(side='bottom',anchor='w',padx=18,pady=16)
+    tk.Label(left,text='CPU / CUDA (словесная)\nОбучение с нуля',justify='left',bg='#152235',fg='#9fb4d0',font=('Segoe UI',10)).pack(side='bottom',anchor='w',padx=18,pady=16)
     bottom=ttk.Frame(panel)
     bottom.grid(row=2,column=0,sticky='ew',pady=(12,0))
     bottom.columnconfigure(0,weight=1)
     entry=ttk.Entry(bottom,font=('Segoe UI',12))
     entry.grid(row=0,column=0,sticky='ew',ipady=8,padx=(0,8))
     def send(event=None):
-        nonlocal last_question
+        nonlocal last_question,last_candidate,last_sources
         q=entry.get().strip()
         if not q or busy: return
         old=last_question or ""
         online=network.get()
-        if launch('Ищу подтверждённый ответ…',lambda:answer(q,old,online),lambda a:(log('MyAI: '+a),status.set('Готов к работе'))):
+        def show(result):
+            nonlocal last_candidate,last_sources
+            a,last_candidate,last_sources=result
+            log('MyAI: '+a)
+            status.set('Готов к работе')
+        if launch('Анализирую вопрос…',lambda:answer(q,old,online,details=True),show):
             last_question=q
+            last_candidate=''
+            last_sources=[]
             entry.delete(0,'end')
             log('Вы: '+q,'user')
     sendbtn=ttk.Button(bottom,text='Отправить',command=send,style='Accent.TButton')
@@ -286,27 +344,41 @@ def main():
     actions=ttk.Frame(panel)
     actions.grid(row=3,column=0,sticky='ew',pady=(8,0))
     def edit_answer():
+        nonlocal last_candidate,last_sources
         if busy or not last_question: return
         a=simpledialog.askstring('Обучение на исправлении','Правильный ответ:',parent=root)
         if a and a.strip():
             correct(last_question,a)
+            last_candidate=a.strip();last_sources=[]
             log('Исправление сохранено: '+a,'status')
             launch('Обучаю нейросети на исправлениях…',lambda:train(report,stop_scan.is_set))
     editbtn=ttk.Button(actions,text='Исправить ответ',command=edit_answer)
     editbtn.pack(side='left')
+    def approve_answer():
+        if busy or not last_question or not last_candidate:
+            messagebox.showinfo('Память','Сначала получи ответ, который можно проверить.')
+            return
+        if messagebox.askyesno('Подтверждение знания','Ты проверил ответ и хочешь использовать его для дальнейшего обучения?'):
+            from knowledge import approve
+            with db() as c:
+                approve(c,last_question,last_candidate,last_sources)
+            log('Знание сохранено. Нажми «Тренировать нейросеть», чтобы обучиться на нём.','status')
+    approvebtn=ttk.Button(actions,text='Подтвердить знание',command=approve_answer)
+    approvebtn.pack(side='left',padx=5)
     def experimental():
         if busy: return
         prompt=entry.get().strip() or last_question or 'myai'
         def generate():
-            from neural_model import TinyLanguage
-            return TinyLanguage(DATA/'language.npz').generate(prompt)
+            from word_model import WordLanguage
+            return WordLanguage(DATA/'words.npz').generate(prompt)
         launch('Генерирую экспериментальный текст…',generate,lambda a:(log('Эксперимент (не фактологический ответ): '+a,'status'),status.set('Готов к работе')))
-    genbtn=ttk.Button(actions,text='Тест языковой модели',command=experimental)
-    genbtn.pack(side='left',padx=8)
+    genbtn=ttk.Button(actions,text='Тест модели',command=experimental)
+    genbtn.pack(side='left',padx=5)
+    statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 0.9 Alpha').pack(side='left')
-    ttk.Label(footer,textvariable=status,wraplength=390).pack(side='left',padx=12)
+    ttk.Label(footer,text='MyAI 1.0 Alpha').pack(side='left')
+    ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
             messagebox.showinfo('Обновление','Дождись завершения обучения или останови его.')
@@ -327,7 +399,7 @@ def main():
             close()
     updatebtn=ttk.Button(footer,text='Обновить',command=update_app)
     updatebtn.pack(side='right')
-    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,updatebtn,netbtn)
+    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn)
     def buttons_state(state):
         for b in activebuttons: b.configure(state=state)
     def close():
@@ -339,7 +411,7 @@ def main():
         closing=True
         root.destroy()
     root.protocol('WM_DELETE_WINDOW',close)
-    log('Готов. Добавь учебные материалы и нажми «Обучиться». Нейросети обучаются с нуля на CPU. Ответы основаны на локальных источниках. Генерация экспериментальная.','status')
+    log('Готов. Добавь учебные материалы и нажми «Обучиться». Нейросети обучаются с нуля. Включи сеть для поисковых ответов. Подтверждай только проверенные сведения. Генерация экспериментальная.','status')
     try:
         with db() as c:
             recent=c.execute('SELECT question,answer FROM history ORDER BY rowid DESC LIMIT 10').fetchall()
@@ -359,11 +431,16 @@ def self_test():
         import docx
         import openpyxl
         from neural_model import NeuralRanker, TinyLanguage
+        from word_model import WordLanguage
+        from web_search import query_from
+        from reasoning import compose
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)
             rank=NeuralRanker(path/'ranker.npz')
             lm=TinyLanguage(path/'language.npz')
-            assert rank.w.size and lm.w.size
+            assert rank.w.size and lm.w.size and WordLanguage(path/'words.npz').w.size
+            assert query_from('поиск: тест')=='тест'
+            assert compose('теплотрасса', [('test','','Теплотрасса в аварийном состоянии.')])
         root=tk.Tk()
         root.withdraw()
         root.update_idletasks()

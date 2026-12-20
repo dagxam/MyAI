@@ -1,53 +1,141 @@
-"""Explicit online search; sends only the user's search query."""
+"""Opt-in public search. Only the current query is sent; no local context.
+Results are unverified, not automatically incorporated into training data.
+"""
 import json
-from urllib.parse import urlencode
+import re
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlencode, urlparse, parse_qs, quote
 from urllib.request import Request, urlopen
 from html.parser import HTMLParser
+from difflib import get_close_matches
+from reasoning import compose, formatted, split_sentences, overlap, normalize
+from difflib import SequenceMatcher
 
-class Plain(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.parts=[]
-    def handle_data(self,data):
-        self.parts.append(data)
+HEADERS={"User-Agent":"MyAI/1.0 (desktop research assistant; local-only learning)"}
+
+def fetch(url, limit=2_000_000):
+    with urlopen(Request(url,headers=HEADERS),timeout=10) as response:
+        return response.read(limit+1)[:limit].decode("utf-8",errors="replace")
+
+def api(url,params):
+    return json.loads(fetch(url+"?"+urlencode(params)))
 
 def wikipedia(query):
-    params=urlencode({"action":"query","list":"search","srsearch":query[:300],"srlimit":4,"format":"json","utf8":1})
-    req=Request("https://ru.wikipedia.org/w/api.php?"+params,headers={"User-Agent":"MyAI/0.8 (local desktop research assistant)"})
-    try:
-        with urlopen(req,timeout=12) as response:
-            rows=json.loads(response.read(1000000))["query"]["search"]
-        results=[]
-        for row in rows:
-            parser=Plain()
-            parser.feed(row["snippet"])
-            results.append(row["title"]+": "+"".join(parser.parts)+"\nhttps://ru.wikipedia.org/?curid="+str(int(row["pageid"])))
-        return "Результаты поиска в Википедии (не независимая проверка):\n\n"+"\n\n".join(results) if results else "В Википедии ничего не найдено."
-    except (OSError,ValueError,KeyError) as exc:
-        return "Ошибка сетевого поиска: "+str(exc)
+    endpoint="https://ru.wikipedia.org/w/api.php"
+    data=api(endpoint,{"action":"query","list":"search","srsearch":query[:300],"srlimit":3,"format":"json","formatversion":2})
+    ids=[int(p["pageid"]) for p in data.get("query",{}).get("search",[]) if p.get("pageid")]
+    def article(pageid):
+        data=api(endpoint,{"action":"query","pageids":pageid,"prop":"extracts|info",
+                           "explaintext":1,"exsectionformat":"plain","inprop":"url",
+                           "format":"json","formatversion":2})
+        for p in data.get("query",{}).get("pages",[]):
+            if p.get("extract"):
+                return {"title":p["title"],"url":"https://ru.wikipedia.org/?curid="+str(pageid),
+                        "text":p["extract"][:60000],"kind":"article"}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures=[pool.submit(article,pageid) for pageid in ids]
+        rows=[]
+        for f in futures:
+            try:
+                row=f.result()
+                if row:rows.append(row)
+            except Exception:continue
+    return rows
 
+class SearchHTML(HTMLParser):
+    """DuckDuckGo HTML results. Never follows result URLs automatically."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows=[]; self.capture=None; self.parts=[]; self.href=""
+    def handle_starttag(self,tag,attrs):
+        attrs=dict(attrs); classes=attrs.get("class","").split()
+        if tag=="a" and "result__a" in classes:
+            self.capture="title"; self.parts=[]; self.href=attrs.get("href","")
+        elif tag in ("a","div") and "result__snippet" in classes:
+            self.capture="snippet"; self.parts=[]
+    def handle_data(self,data):
+        if self.capture:self.parts.append(data)
+    def handle_endtag(self,tag):
+        if (self.capture=="title" and tag=="a") or (self.capture=="snippet" and tag in ("a","div")):
+            value=" ".join("".join(self.parts).split())
+            if self.capture=="title":
+                url=self.href
+                if url.startswith("//"):url="https:"+url
+                parts=urlparse(url)
+                if parts.hostname in ("duckduckgo.com","www.duckduckgo.com") and parts.path.startswith("/l/"):
+                    url=parse_qs(parts.query).get("uddg",[""])[0]
+                parts=urlparse(url)
+                if parts.scheme in ("https","http") and parts.hostname and not parts.username:
+                    self.rows.append({"title":value,"url":url,"text":"","kind":"snippet"})
+            elif self.rows:self.rows[-1]["text"]=value
+            self.capture=None; self.parts=[]
 
-def query_from(q):
-    import re
-    from difflib import get_close_matches
-    q=q.strip()
-    if q.lower().startswith('поиск:'):
-        return q[6:].strip()
-    m=re.match(r'^(\S+)\s+(?:в\s+)?(?:интернете|интернет|сети|сеть|гугле)\s*(.*)$',q,re.I)
-    if m and get_close_matches(m[1].lower(),['найди','поищи','ищи','посмотри','проверь','поиск'],n=1,cutoff=.55):
-        return m[2].strip()
-    return None
+def general_web(query):
+    parser=SearchHTML()
+    parser.feed(fetch("https://html.duckduckgo.com/html/?"+urlencode({"q":query[:300],"kl":"ru-ru"})))
+    return [r for r in parser.rows if r["text"]][:6]
 
 def books(query):
-    params=urlencode({'q':query[:300],'fields':'title,author_name,key','limit':3})
-    req=Request('https://openlibrary.org/search.json?'+params,headers={'User-Agent':'MyAI/0.9'})
-    try:
-        with urlopen(req,timeout=12) as response:
-            rows=json.loads(response.read(1000000)).get('docs',[])
-        return '\n'.join(str(r.get('title',''))+' — '+', '.join(r.get('author_name',[]))+'\nhttps://openlibrary.org/'+str(r.get('key','')).lstrip('/') for r in rows) or 'Книги не найдены.'
-    except (OSError,ValueError,KeyError) as exc:
-        return 'Ошибка каталога: '+str(exc)
+    data=api("https://openlibrary.org/search.json",{"q":query[:300],"fields":"title,author_name,key","limit":3})
+    return [{"title":r.get("title",""),"text":str(r.get("title",""))+" — "+", ".join(r.get("author_name",[])),
+             "url":"https://openlibrary.org/"+str(r.get("key","")).lstrip("/"),"kind":"catalog"} for r in data.get("docs",[]) if r.get("title") and r.get("key")]
 
-def search(query):
-    if not query.strip(): return 'Укажи тему поиска.'
-    return wikipedia(query)+'\n\nДополнительная литература (Open Library, не подтверждение фактов):\n'+books(query)+'\n\nДля сохранения проверенного ответа используй «Исправить ответ».'
+def query_from(q):
+    q=q.strip()
+    if q.lower().startswith("поиск:"): return q[6:].strip()
+    m=re.match(r"^(\S+)\s+(?:в\s+)?(?:интернете|интернет|сети|сеть|гугле)\s*(.*)$",q,re.I)
+    if m and get_close_matches(m[1].lower(),["найди","поищи","ищи","посмотри","проверь","поиск"],n=1,cutoff=.55): return m[2].strip()
+    return None
+
+def private_query(q):
+    return bool(re.search(r"[\w.+-]+@[\w.-]+\.[a-zа-я]{2,}|[A-Za-z]:[\\/]|(?:\+?\d[\s().-]*){10,}|\b(?:пароль|паспорт|снилс|личн\w* данн\w*|мой адрес|моя фамилия)\b",q,re.I))
+
+def retrieve(query):
+    providers=[("Википедия",wikipedia),("Веб-поиск",general_web)]
+    if re.search(r"\b(книг\w*|литератур\w*|автор\w*|роман\w*)\b",query,re.I):
+        providers.append(("Open Library",books))
+    records=[]; warnings=[]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures=[(name,pool.submit(fn,query)) for name,fn in providers]
+        for name,f in futures:
+            try:
+                rows=f.result()
+                if not rows:warnings.append(name+": нет результатов.")
+                records.extend(rows)
+            except Exception:
+                warnings.append(name+": источник недоступен.")
+    return records,warnings
+
+def search(query, ranker=None):
+    """Return display, candidate answer, sources, raw records."""
+    if not query.strip():return "Укажи тему поиска.","",[],[]
+    if private_query(query):return "Похожий на личные данные запрос не отправлен в сеть. Уточни общую тему.","",[],[]
+    records,warnings=retrieve(query)
+    factual=[(r["url"],r["title"],r["text"]) for r in records if r["kind"]!="catalog"]
+    chosen=compose(query,factual,ranker,limit=4)
+    if chosen:
+        candidate=formatted(chosen).split("\n\nИсточники:",1)[0]
+        sources=list(dict.fromkeys(src for src,_ in chosen))
+        display="По найденным материалам:\n"+formatted(chosen)
+        # Similar published wording is not necessarily independent confirmation.
+        hosts={urlparse(s).hostname for s in sources}
+        similar=False
+        for src,line in chosen:
+            for r in records:
+                if r["kind"]=="catalog" or urlparse(r["url"]).hostname==urlparse(src).hostname:continue
+                for other in split_sentences(r["text"][:15000]):
+                    if SequenceMatcher(None,normalize(line),normalize(other)).ratio()>.82:
+                        similar=True;break
+                if similar:break
+            if similar:break
+        display+=f"\n\nВ ответе использовано сайтов: {len(hosts)}."
+        if similar:display+=" На разных сайтах найдены похожие формулировки; это не доказывает независимость источников."
+        display+="\n\nСведения не проверены независимо. Веб-выдержки могут быть неполными; сверь источники."
+    else:
+        candidate=""; sources=[]
+        display="Не удалось составить достаточно обоснованный ответ по найденным материалам."
+    extras=[r for r in records if r["url"] not in sources][:5]
+    if extras:display+="\n\nДругие результаты:\n"+"\n".join(r["title"]+" — "+r["url"] for r in extras)
+    if warnings:display+="\n\n"+"\n".join(warnings)
+    if candidate:display+="\n\nЕсли проверил информацию, нажми «Подтвердить знание»."
+    return display, candidate, sources, records

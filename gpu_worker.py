@@ -1,0 +1,38 @@
+"""Separate interpreter keeps CUDA dependencies out of the frozen EXE."""
+import argparse
+from pathlib import Path
+
+def cuda():
+    import cupy as cp
+    if cp.cuda.runtime.getDeviceCount()<1: raise RuntimeError("CUDA GPU not found")
+    # Real arithmetic and scatter operation, not just device detection.
+    a=cp.ones((16,16),dtype=cp.float32)
+    b=a@a
+    cp.add.at(b,(cp.array([0]),cp.array([0])),1)
+    if float(b[0,0])!=17:raise RuntimeError("CUDA test failed")
+    cp.cuda.Stream.null.synchronize()
+    return cp
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--probe",action="store_true")
+    parser.add_argument("--corpus",type=Path)
+    parser.add_argument("--model",type=Path)
+    parser.add_argument("--cancel",type=Path)
+    args=parser.parse_args()
+    try:
+        cp=cuda()
+        name=cp.cuda.runtime.getDeviceProperties(0)["name"]
+        print("CUDA: "+(name.decode(errors="replace") if isinstance(name,bytes) else str(name)),flush=True)
+        if args.probe:return 0
+        from word_model import WordLanguage
+        model=WordLanguage(args.model)
+        model.train(args.corpus.read_text(encoding="utf-8"),xp=cp,
+                    cancel=lambda:args.cancel.exists(),report=lambda s:print(s,flush=True))
+        return 0
+    except Exception as exc:
+        print("CUDA unavailable: "+str(exc),flush=True)
+        return 1
+
+if __name__=="__main__":
+    raise SystemExit(main())

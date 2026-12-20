@@ -3,7 +3,7 @@ import os
 import ctypes
 from pathlib import Path
 EXT = {'.pdf','.docx','.xlsx','.txt','.md','.csv'}
-SKIP = {'windows','program files','program files (x86)','programdata','appdata','system volume information','$recycle.bin','recovery','local_data','.git','.venv','node_modules','credentials','secrets','passwords','browser','browsers','chrome','firefox','edge','mozilla','ssh','gnupg','onedrive','dropbox','google drive'}
+SKIP = {'windows','program files','program files (x86)','programdata','appdata','system volume information','$recycle.bin','recovery','local_data','.git','.venv','node_modules','credentials','secrets','passwords','browser','browsers','chrome','firefox','edge','mozilla','ssh','gnupg','onedrive','dropbox','google drive','build','dist','logs','backups','models','__pycache__'}
 def scan_files(education, project, cancelled):
     roots = [education]
     if os.name == 'nt':
@@ -16,7 +16,15 @@ def scan_files(education, project, cancelled):
         for folder, dirs, files in os.walk(base, followlinks=False):
             if cancelled():
                 return
-            dirs[:] = [d for d in dirs if d.lower() not in SKIP and not d.startswith('.') and not (Path(folder)/d).is_symlink() and not (Path(folder)/d).is_junction()] if hasattr(Path, 'is_junction') else [d for d in dirs if d.lower() not in SKIP and not d.startswith('.') and not (Path(folder)/d).is_symlink() and not (getattr(os.lstat(Path(folder)/d), 'st_file_attributes', 0) & 1024)]
+            safe=[]
+            for d in dirs:
+                if d.lower() in SKIP or d.startswith('.'):continue
+                try:
+                    child=Path(folder)/d
+                    if child.is_symlink() or getattr(os.lstat(child),'st_file_attributes',0)&1024:continue
+                    safe.append(d)
+                except OSError:continue
+            dirs[:]=safe
             for name in files:
                 if cancelled():
                     return

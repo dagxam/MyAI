@@ -4,13 +4,8 @@ import operator
 import re
 import math
 from collections import Counter
-
-def normalize(s):
-    return " ".join(re.findall(r"[а-яa-z0-9]+",s.lower().replace("ё","е")))
-
-STOP=set("что как где когда кто какой какая какие чем это ты вы мне пожалуйста расскажи скажи про о об в на и для из по у с ли же он она они его ее их а то".split())
-def terms(s):
-    return {w[:5] if len(w)>5 else w for w in normalize(s).split() if w not in STOP and len(w)>1}
+from reasoning import normalize, terms, compose, formatted, overlap
+from knowledge import best_confirmed
 
 def calculate(q):
     s=re.sub(r"^(сколько будет|сколько|посчитай|вычисли)\s+","",q.lower().strip()).rstrip("?").strip()
@@ -32,8 +27,8 @@ def respond(q,c,data,previous=""):
     key=normalize(q)
     c.execute("CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT)")
-    for question,answer in c.execute("SELECT question,answer FROM corrections ORDER BY rowid DESC"):
-        if normalize(question)==key: return answer+"\nИсточник: подтверждённое исправление."
+    known=best_confirmed(c,q)
+    if known: return known
     if key.startswith("запомни что ") and len(q)<1000:
         fact=re.sub(r"^запомни\s+что\s*[,]?\s*","",q,flags=re.I).strip()
         c.execute("INSERT OR REPLACE INTO facts VALUES (?,?)",(normalize(fact),fact))
@@ -44,26 +39,23 @@ def respond(q,c,data,previous=""):
     if key in {"что умеешь ты","что ты умеешь","что ты можешь","твои возможности","что умеешь","что можешь"}:
         return "Я MyAI. Могу искать сведения в изученных документах, считать арифметические выражения, сохранять факты и учиться на твоих исправлениях. Свободное рассуждение пока ограничено."
     if key in {"как дела","как у тебя дела","как поживаешь"}: return "Работаю. Чем могу помочь?"
+    if key in {"здравствуй","здравствуйте","добрый день","доброе утро","добрый вечер","прив","превет"}: return "Привет! Чем могу помочь?"
     for question,answer in STARTER:
         if normalize(question)==key: return answer
     result=calculate(q)
     if result is not None: return result
-    query=terms(q)
-    if key.startswith(("а когда","а где","а почему","а сколько","а что")) and previous: query |= terms(previous)
-    if not query: return "Уточни, пожалуйста, о чём вопрос."
-    candidates=[]
-    for path,body in c.execute("SELECT path,body FROM documents"):
-        for line in passages(body):
-            words=terms(line)
-            overlap=len(query & words)
-            coverage=overlap/len(query)
-            if overlap and coverage>=0.6:
-                candidates.append((coverage+0.1*overlap/max(len(words),1),path,line))
-        if len(candidates)>200: candidates=sorted(candidates,reverse=True)[:30]
-    if not candidates: return "Не нашёл достаточно подходящих сведений. Уточни вопрос или добавь подтверждённый ответ."
-    candidates=sorted(candidates,reverse=True)[:20]
+    # Use explicit local facts only where the question contains a matching topic.
+    query=q
+    if key.startswith(("а когда","а где","а почему","а сколько","а что","а как","а какой","а какая")) and previous:
+        query=previous+" "+q
+    if not terms(query): return "Уточни, пожалуйста, о чём вопрос."
+    records=((path,"",body) for path,body in c.execute("SELECT path,body FROM documents"))
     ranker=NeuralRanker(data/"ranker.npz")
-    scores=ranker.scores(q,[x[2] for x in candidates])
-    i=max(range(len(candidates)),key=lambda i:candidates[i][0]+0.08*float(scores[i]))
-    _,path,line=candidates[i]
-    return "В изученном материале указано: "+line+"\nИсточник: "+path+"\nНезависимая проверка не выполнена."
+    selected=compose(query,records,ranker)
+    if not selected:
+        # Stored facts are local and do not leave the device.
+        for value, in c.execute("SELECT value FROM facts ORDER BY rowid DESC LIMIT 200"):
+            if overlap(query,value)>=.85:
+                return value+"\nИсточник: факт из локальной памяти."
+        return "Не нашёл достаточно подходящих сведений. Уточни вопрос или добавь подтверждённый ответ."
+    return "В изученных материалах:\n"+formatted(selected)+"\nНезависимая проверка не выполнена."
