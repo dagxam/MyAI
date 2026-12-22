@@ -41,6 +41,8 @@ def db():
     from privacy import setup as setup_privacy
     from document_index import setup as setup_index
     setup_privacy(c);setup_index(c)
+    from local_study import setup as setup_local
+    setup_local(c)
     return c
 def recorded_activity(name):
     """Keep start and outcome in the local journal even if an operation fails."""
@@ -159,7 +161,8 @@ def train(report, cancelled=lambda:False, only_changed=False):
         # Explicit training materials only. Wide disk scans remain searchable,
         # but their contents are not incorporated into model weights automatically.
         from study import training_texts
-        docs=training_texts(c)
+        from local_study import training_texts as local_texts
+        docs=local_texts(c)+training_texts(c)
         total=sum(len(text) for text in docs)
         for path, body in c.execute('SELECT path,substr(body,1,16000) FROM documents ORDER BY rowid DESC'):
             if Path(path).is_absolute() or path=="Характеристики устройства":
@@ -183,6 +186,20 @@ def train(report, cancelled=lambda:False, only_changed=False):
     status+=f" • нейронное ядро внимания: {brain.steps} шагов, {brain.backend}, loss {brain.loss:.3f}"
     return status+f" • словесная модель: {words.steps} шагов, {len(words.vocab)-3} слов, {words.backend}"
 
+
+@recorded_activity("Обучение по локальным материалам")
+def study_local(paths,report,cancelled,train_even_if_empty=False):
+    from local_study import collect
+    with db() as c:
+        added,old,skipped,errors,limited=collect(c,paths,extract,report,cancelled)
+    result=f"Изучено новых/изменённых материалов: {added}; уже изучено: {old}; пропущено: {skipped}; ошибок: {errors}."
+    if limited:result+="\nДостигнут лимит одной сессии. Выбери меньшую группу файлов или раздели слишком большой документ."
+    if cancelled():return result+"\nОбучение остановлено."
+    if added or old or train_even_if_empty:
+        report("Обновляю знания и обучаю нейросети на разрешённых материалах…")
+        result+="\n"+train(report,cancelled,only_changed=True)
+    else:result+="\nНет доступных учебных текстов."
+    return result
 
 @recorded_activity("Изучение темы в сети")
 def study_online(topic,report,cancelled):
@@ -236,6 +253,22 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             with db() as c:
                 finish_question(c,ident,result,"transfer")
                 remember(c,ident,plan(c,ident,q),"transfer")
+            return (result,"",[]) if details else result
+        from study import request_url,learn_url
+        direct_url=request_url(q)
+        if direct_url:
+            if not online:result="Включи «Сеть», чтобы я мог изучить открытую статью."
+            elif cancelled():result="Обучение остановлено."
+            else:
+                with db() as c:result,read=learn_url(c,direct_url)
+                if read and not cancelled():result+="\n"+train(report,cancelled,only_changed=True)
+            with db() as c:finish_question(c,ident,result,"study")
+            return (result,"",[]) if details else result
+        from local_study import request as local_request
+        if local_request(q):
+            result="Выбери учебную книгу или папку в приложении MyAI. Я не открываю внешние файлы без явного выбора."
+            with db() as c:
+                finish_question(c,ident,result,"study")
             return (result,"",[]) if details else result
         topic=request_topic(q)
         if topic is not None:
@@ -410,7 +443,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 2.6 Alpha — локальная нейросеть')
+    root.title('MyAI 2.7 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -527,12 +560,15 @@ def _main():
         if stop_scan.is_set(): return 'Обучение остановлено.'
         report('Обучаю собственные нейросети…')
         return train(report,stop_scan.is_set)
+    auto_paths=()
     @recorded_activity('Диагностика устройства и самообучение')
-    def device_cycle():
+    def device_cycle(paths):
         with db() as c:
             info=f'Операционная система: {platform.system()} {platform.release()}\nАрхитектура: {platform.machine()}\nПроцессор: {platform.processor() or "Не определён"}\nЛогических процессоров: {os.cpu_count()}'
             c.execute('INSERT OR REPLACE INTO documents VALUES (?,?)',('Характеристики устройства',info))
-        scan=learn(report,device=True,cancelled=stop_scan.is_set)
+        scan=learn(report,cancelled=stop_scan.is_set)
+        if paths and not stop_scan.is_set():
+            return scan+"\n"+study_local(paths,report,stop_scan.is_set,train_even_if_empty=True)
         if stop_scan.is_set():return scan+' Сканирование остановлено.'
         report(scan+' Проверяю учебные данные…')
         return scan+' '+train(report,stop_scan.is_set,only_changed=True)
@@ -546,13 +582,24 @@ def _main():
         nonlocal auto_job
         auto_job=None
         if auto.get() and not busy:
-            launch('Самообучение: сканирую документы…',device_cycle)
+            launch('Самообучение: изучаю документы…',lambda:device_cycle(auto_paths))
         elif auto.get():
             schedule_auto()
     def toggle_auto():
+        nonlocal auto_paths
         if auto.get():
-            if not messagebox.askyesno('Самообучение','Разрешить чтение папки education и выбранных в «Приватность» папок? Другие диски не сканируются. Дополнительные папки индексируются, но не используются автоматически для обучения весов. Не добавляй папки с секретами.'):
-                auto.set(False); return
+            from privacy import folders
+            from local_study import safe_path
+            with db() as c:selected=folders(c)
+            if not selected:
+                chosen=filedialog.askdirectory(parent=root,title="Выбери папку для самообучения (отмена — только Education)",mustexist=True)
+                if chosen:selected=[Path(chosen)]
+            try:auto_paths=tuple(safe_path(p) for p in selected)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror("Самообучение",str(exc),parent=root);auto.set(False);return
+            paths="\n".join(map(str,auto_paths)) or "Только Education"
+            if not messagebox.askyesno('Самообучение','Разрешить периодически читать и обучаться на Education и следующих папках?\n'+paths+'\nТексты попадут в память и веса. Не выбирай секретные документы. Исходные файлы не изменяются. Выключи режим, чтобы остановить обучение.'):
+                auto.set(False);auto_paths=();return
             if busy: schedule_auto()
             else: run_auto()
         else:
@@ -570,6 +617,29 @@ def _main():
     learnbtn=sidebar('Обучиться',lambda:launch('Изучаю папку education…',learn_and_train),True)
     trainbtn=sidebar('Тренировать нейросеть',lambda:launch('Обучаю нейросети…',lambda:train(report,stop_scan.is_set)))
     sidebar('Папка обучения',open_education)
+    def choose_study(kind,question=None):
+        if busy:return
+        from local_study import safe_path
+        if kind=='folder':
+            selected=filedialog.askdirectory(parent=root,title="Выбери папку для обучения",mustexist=True)
+            selected=(selected,) if selected else ()
+        else:
+            selected=filedialog.askopenfilenames(parent=root,title="Выбери учебную книгу или документы",filetypes=[("Учебные документы","*.pdf *.docx *.xlsx *.txt *.md *.csv")])
+        if not selected:return
+        try:paths=tuple(safe_path(p) for p in selected)
+        except (ValueError,OSError) as exc:messagebox.showerror("Обучение",str(exc),parent=root);return
+        description="\n".join(str(p) for p in paths[:10])
+        if len(paths)>10:description+=f"\n... и ещё {len(paths)-10}"
+        if not messagebox.askyesno("Разрешение на обучение",f"Изучить локально следующие материалы?\n{description}\n\nТекст попадёт в память и веса нейросетей. Не выбирай личные или секретные файлы. Удаление индекса не отменяет обучение весов. Сеть не используется, исходные файлы не изменяются.",parent=root):return
+        def completed(value):
+            log(speaker()+value)
+            status.set('Готов к работе')
+        if launch('Обучаюсь по локальным материалам…',lambda:study_local(paths,report,stop_scan.is_set),completed):
+            if question:
+                entry.delete(0,'end')
+                log('Вы: '+question,'user')
+    bookbtn=sidebar('Изучить книгу / файлы',lambda:choose_study('file'))
+    folderbtn=sidebar('Изучить папку',lambda:choose_study('folder'))
     def open_projects():
         folder=ROOT/'projects';folder.mkdir(exist_ok=True)
         os.startfile(str(folder))
@@ -577,7 +647,7 @@ def _main():
     ttk.Checkbutton(left,text='Самообучение',variable=auto,command=toggle_auto).pack(anchor='w',padx=16,pady=(14,4))
     sidebar('Остановить',stop)
     def toggle_network():
-        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку текущего вопроса в Википедию, DuckDuckGo и при необходимости Open Library? Веб-результаты непроверенные. При команде «Обучись в сети» отправляется только заданная тема, для PHP читается официальное руководство. Документы и память не отправляются.'):
+        if network.get() and not messagebox.askyesno('Сеть','Разрешить отправку текущего вопроса в Википедию, DuckDuckGo и при необходимости Open Library? Веб-результаты непроверенные. При команде «Обучись в сети» отправляется только заданная тема, для PHP читается официальное руководство. По команде «Изучи https://…» читается указанная публичная статья. Документы и память не отправляются.'):
             network.set(False)
         netbtn.configure(text='Сеть: ВКЛ' if network.get() else 'Сеть: ВЫКЛ',style='Online.TButton' if network.get() else 'Offline.TButton')
     def switch_network():
@@ -717,7 +787,7 @@ def _main():
         ttk.Button(controls,text="Удалить выбранное",command=remove).pack(side="left")
         ttk.Button(controls,text="Очистить историю",command=lambda:remove(True)).pack(side="left",padx=8)
         refresh()
-        ttk.Label(scans,text="education всегда доступна для обучения. Добавь только нужные папки. Никакого автоматического обхода всего диска. Дополнительные папки — локальный поиск, а не обучение весов.",wraplength=730).pack(anchor="w",pady=8)
+        ttk.Label(scans,text="education всегда доступна для обучения. Добавь только нужные папки. Никакого автоматического обхода всего диска. Дополнительные папки — локальный поиск. Для обучения весов выбери «Изучить папку» или «Изучить книгу / файлы».",wraplength=730).pack(anchor="w",pady=8)
         box=tk.Listbox(scans,selectmode="extended");box.pack(fill="both",expand=True,pady=8)
         with db() as c:paths=[str(p) for p in folders(c)]
         for p in paths:box.insert("end",p)
@@ -738,7 +808,7 @@ def _main():
         ttk.Button(scans,text="Убрать из списка",command=remove_folder).pack(side="left",padx=4)
         ttk.Button(scans,text="Сохранить выбор",command=save_selection).pack(side="left",padx=4)
         def purge_index():
-            if not messagebox.askyesno("Индекс","Удалить из локальной базы все материалы, ранее найденные вне education? Исходные файлы не удаляются. История и подтверждённые знания очищаются отдельно.",parent=dialog):return
+            if not messagebox.askyesno("Индекс","Удалить из локальной базы все материалы, ранее найденные вне education? Исходные файлы не удаляются. История и подтверждённые знания очищаются отдельно. Уже обученные веса не стираются.",parent=dialog):return
             from privacy import purge_external
             with db() as c:n=purge_external(c)
             messagebox.showinfo("Индекс",f"Удалено записей: {n}.",parent=dialog)
@@ -755,6 +825,11 @@ def _main():
             entry.delete(0,'end');log('Вы: '+q,'user')
             choose_transfer(hint,q)
             return
+        from local_study import request as local_request
+        kind=local_request(q)
+        if kind:
+            choose_study(kind,q)
+            return
         old=last_question or ""
         online=network.get()
         from privacy import sensitive
@@ -766,8 +841,8 @@ def _main():
             a,last_candidate,last_sources=result
             log(speaker()+a)
             status.set('Готов к работе')
-        from study import request_topic
-        label='Обучаюсь в сети…' if request_topic(q) is not None and online else 'Анализирую вопрос…'
+        from study import request_topic,request_url
+        label='Обучаюсь в сети…' if (request_topic(q) is not None or request_url(q)) and online else 'Анализирую вопрос…'
         if launch(label,lambda:answer(q,old,online,details=True,report=report,cancelled=stop_scan.is_set),show):
             last_question=q
             last_candidate=''
@@ -844,13 +919,15 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 2.6 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.7 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
             messagebox.showinfo('Обновление','Дождись завершения обучения или останови его.')
             return
         if getattr(sys,"frozen",False) and messagebox.askyesno("GitHub","Скачать готовое обновление без Python и Git?"):
+            if not network.get():
+                messagebox.showinfo("Сеть","Включи «Сеть», чтобы загрузить обновление.");return
             from tkinter import simpledialog
             from release_update import download
             from portable_update import start_helper
@@ -880,6 +957,8 @@ def _main():
                     close()
                 launch("Проверяю локальную сборку…",lambda:prepare(source,ROOT),prepared)
                 return
+        if not network.get():
+            messagebox.showinfo("Сеть","Включи «Сеть», чтобы загрузить обновление.");return
         script=ROOT/"maintenance.py"
         if not getattr(sys,"frozen",False) and not script.is_file():
             messagebox.showerror("Обновление","Не найден maintenance.py.");return
@@ -907,7 +986,7 @@ def _main():
             close()
     updatebtn=ttk.Button(footer,text='Обновить',command=update_app)
     updatebtn.pack(side='right')
-    activebuttons=(learnbtn,trainbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn,developbtn,transferbtn,privacybtn)
+    activebuttons=(learnbtn,trainbtn,bookbtn,folderbtn,sendbtn,editbtn,genbtn,approvebtn,statsbtn,updatebtn,netbtn,repairbtn,developbtn,transferbtn,privacybtn)
     def buttons_state(state):
         for b in activebuttons: b.configure(state=state)
     def close():
@@ -919,6 +998,7 @@ def _main():
         closing=True
         root.destroy()
     root.protocol('WM_DELETE_WINDOW',close)
+    log('Напиши «Изучи книгу», «Изучи папку» или «Изучи https://…» при включённой сети. Самообучение изучает разрешённые папки.','status')
     log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта». Напиши «Обучись в сети: PHP», чтобы изучить тему, или нажми «Проверить знания» для повторной проверки прежних вопросов.','status')
     try:
         with db() as c:
