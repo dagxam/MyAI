@@ -86,6 +86,10 @@ def purge_external(c):
     for path in paths:
         c.execute("DELETE FROM documents WHERE path=?",(path,))
         if indexed:c.execute("DELETE FROM file_index WHERE path=?",(path,))
+    from local_study import setup as setup_local
+    setup_local(c)
+    c.execute("DELETE FROM local_lessons")
+    c.execute("DELETE FROM local_lesson_index")
     # Drafts may quote a deleted source. Confirmed facts/history are separate.
     c.execute("DELETE FROM mind_reviews")
     from mind import sync

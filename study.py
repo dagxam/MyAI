@@ -44,6 +44,30 @@ def request_topic(q):
     if normalize(topic) in {"думать","самостоятельно","сам","нейросеть","интеллект"}:return None
     return corrected(topic)
 
+def request_url(q):
+    """Explicit article study, never a URL inferred from learned content."""
+    if not re.search(r"\b(?:изучи|прочитай|обучись|научись|почитай|учись|разрешаю)\b",q,re.I):
+        return None
+    match=re.search(r"https?://[^\s<>\"']+",q,re.I)
+    return match.group(0).rstrip(".,;:!?)]") if match else None
+
+def learn_url(c,url):
+    from web_search import read_public_article
+    from urllib.parse import urlparse,parse_qs
+    p=urlparse(url)
+    if p.scheme not in ("http","https") or not p.hostname or p.username or p.password or any(
+        re.search(r"token|key|password|auth|secret|session|signature",k,re.I) for k in parse_qs(p.query)):
+        return "Не могу изучить ссылку с закрытым доступом или секретными параметрами.",False
+    url=p._replace(fragment="").geturl()
+    row=read_public_article({"url":url,"title":p.hostname+p.path,"text":"","kind":"snippet"})
+    if row["kind"]!="article":
+        return "Не удалось получить текст открытой статьи. Попробуй другую ссылку или скачай документ.",False
+    setup(c)
+    key=normalize(url)
+    c.execute("INSERT OR REPLACE INTO study_materials VALUES (?,?,?,?,?,?)",(key,url,row["title"][:250],row["text"],"article",now()))
+    c.execute("INSERT OR REPLACE INTO study_topics VALUES (?,?,?,?)",(key,url,"studied",now()))
+    return "Изучил открытую статью: "+url+". Сохранил текст и источник. Сведения ещё не проверены.",True
+
 def php_topic(topic):
     key=normalize(topic)
     return bool(re.search(r"\b(?:php|пхп)\b",topic,re.I) and (

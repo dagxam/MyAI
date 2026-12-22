@@ -288,6 +288,10 @@ def sync(c):
     for path,body in c.execute("SELECT path,substr(body,1,60000) FROM documents ORDER BY rowid DESC LIMIT 300"):
         if PureWindowsPath(path).is_absolute() or path.startswith("/") or path=="Характеристики устройства":continue
         sources.append((body,"Документ: "+path,"document"))
+    from local_study import setup as setup_local
+    setup_local(c)
+    for path,body in c.execute("SELECT path,substr(body,1,60000) FROM local_lessons ORDER BY updated DESC LIMIT 100"):
+        sources.append((body,"Документ: "+path,"document"))
     for table in ("corrections","approved_knowledge"):
         sources.extend((answer,"Подтверждённое знание: "+question,"confirmed") for question,answer in c.execute("SELECT question,answer FROM "+table+" ORDER BY rowid DESC LIMIT 250"))
     for body,source,kind in sources:

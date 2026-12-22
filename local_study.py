@@ -1,0 +1,162 @@
+"""Explicit, read-only study of user-selected local documents.
+
+No network, shell execution, background drive scans or implicit training on
+external indexed documents. The GUI grants access for a single study session.
+"""
+import os
+import re
+from pathlib import Path
+from device_scan import EXT, SKIP
+
+MAX_FILES = 100
+MAX_BYTES = 20 * 1024 * 1024
+MAX_TEXT = 2_000_000
+TRAIN_CHARS = 100_000
+
+def request(text):
+    """Recognize local study requests before network study routing."""
+    q = text.strip().casefold()
+    if 'http://' in q or 'https://' in q or re.search(r'\b(?:в сети|в интернете|из интернета)\b', q):
+        return None
+    if not re.search(r'\b(?:изучи|изучить|прочитай|прочитать|обучись|научись|поучись|посмотри|учись)\b', q):
+        return None
+    if re.search(r'\b(?:папк\w*|компьютер\w*|диск\w*|документ\w*|файл\w*)\b', q):
+        return 'folder' if re.search(r'\b(?:папк\w*|компьютер\w*|диск\w*)\b', q) else 'file'
+    if re.search(r'\bкниг\w*\b|\.(?:pdf|docx|xlsx|txt|md|csv)\b', q):
+        return 'file'
+    return None
+
+def setup(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS local_lessons (
+        path TEXT PRIMARY KEY, body TEXT NOT NULL, updated INTEGER NOT NULL
+    )""")
+    c.execute("CREATE TABLE IF NOT EXISTS local_lesson_index(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)")
+
+def blocked(path):
+    names = [part.casefold() for part in path.parts[1:]]
+    return any(n in SKIP or n.startswith('.') or
+               any(s in n for s in ('password','secret','credential','парол','ключ','token'))
+               for n in names)
+
+def safe_path(path):
+    raw = Path(path).absolute()
+    for part in (raw, *raw.parents):
+        stat = part.lstat()
+        if part.is_symlink() or getattr(stat, 'st_file_attributes', 0) & 1024:
+            raise ValueError('Ссылки и перенаправленные папки не изучаются.')
+    p = raw.resolve(strict=True)
+    if p.parent == p or blocked(p):
+        raise ValueError('Выбери обычный учебный файл или папку, не весь диск и не системные данные.')
+    return p
+
+def candidates(paths, cancel):
+    seen = set()
+    for raw in paths:
+        if cancel():
+            return
+        base = safe_path(raw)
+        if base.is_file():
+            source = (base,)
+        else:
+            def files():
+                for folder, dirs, names in os.walk(base, followlinks=False):
+                    if cancel():
+                        return
+                    allowed=[]
+                    for d in sorted(dirs):
+                        try:
+                            p=safe_path(Path(folder)/d)
+                            if p.is_relative_to(base):
+                                allowed.append(d)
+                        except (OSError,ValueError):
+                            pass
+                    dirs[:]=allowed
+                    for n in sorted(names):
+                        yield Path(folder)/n
+            source = files()
+        for p in source:
+            if cancel():
+                return
+            if p.suffix.lower() not in EXT:
+                continue
+            try:
+                p = safe_path(p)
+                if not p.is_file() or (base.is_dir() and not p.is_relative_to(base)):
+                    continue
+            except (OSError, ValueError):
+                continue
+            key = os.path.normcase(str(p))
+            if key not in seen:
+                seen.add(key)
+                yield p
+
+def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
+    setup(c)
+    import time
+    added=unchanged=skipped=errors=total=0
+    limited=False
+    attempted=0
+    for p in candidates(paths,cancel):
+        if attempted >= MAX_FILES or total >= MAX_TEXT:
+            limited=True
+            break
+        try:
+            stat=p.stat()
+            signature=(stat.st_mtime_ns,stat.st_size)
+            if c.execute("SELECT mtime,size FROM local_lesson_index WHERE path=?",(str(p),)).fetchone()==signature:
+                unchanged+=1
+                continue
+            attempted+=1
+            if stat.st_size > MAX_BYTES:
+                skipped+=1
+                continue
+            old=c.execute("SELECT body FROM local_lessons WHERE path=?",(str(p),)).fetchone()
+            text=extract(p)
+            if not text or not text.strip():
+                skipped+=1
+                continue
+            # One more guard against accidentally memorizing credentials. It is
+            # not a comprehensive personal-data detector; GUI warns accordingly.
+            if re.search(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:password|passwd|api[_ -]?key|access[_ -]?token|пароль)\s*[:=]\s*[^\s]{6,}",text,re.I):
+                skipped+=1
+                continue
+            if len(text)>MAX_TEXT-total:
+                # Do not silently import a partial book.
+                limited=True
+                skipped+=1
+                continue
+            total+=len(text)
+            c.execute("INSERT OR REPLACE INTO local_lesson_index VALUES (?,?,?)",(str(p),*signature))
+            if old and old[0]==text:
+                unchanged+=1
+                continue
+            c.execute("INSERT OR REPLACE INTO local_lessons VALUES (?,?,?)",(str(p),text,time.time_ns()))
+            # Keep source searchable; ordinary scans may update the search
+            # index but cannot replace the explicitly approved training copy.
+            c.execute("INSERT INTO documents(path,body) VALUES (?,?) ON CONFLICT(path) DO UPDATE SET body=excluded.body",(str(p),text))
+            c.commit()
+            added+=1
+            report(f'Изученных документов: {added}; символов: {total}')
+        except Exception:
+            errors+=1
+    return added,unchanged,skipped,errors,limited
+
+def training_texts(c):
+    """Sample across long books, within the portable models' corpus budget."""
+    setup(c)
+    rows=c.execute("SELECT path, body FROM local_lessons ORDER BY updated DESC LIMIT 100").fetchall()
+    if not rows:
+        return []
+    budget=max(1000,TRAIN_CHARS//len(rows))
+    result=[]
+    for path,body in rows:
+        if len(body)<=budget:
+            result.append(body)
+        else:
+            # Even coverage of the book, including its end; never concatenate
+            # unrelated passages as a single sentence.
+            n=min(8,max(1,budget//1000))
+            size=budget//n
+            offsets=[round(i*(len(body)-size)/max(1,n-1)) for i in range(n)]
+            result.extend(body[start:start+size] for start in offsets)
+    return result
