@@ -7,7 +7,8 @@ def reply(c,q):
     name=c.execute("SELECT value FROM profile_memory WHERE subject='name'").fetchone()
     address=", "+name[0] if name and len(name[0])<=40 else ""
     if re.fullmatch(r"(?:привет|приветик|здравствуй|здравствуйте|добрый день|доброе утро|добрый вечер|салам|салам алейкум|ассалам алейкум|превет)(?: myai)?",key):
-        return "Привет"+address+"! О чём сегодня поговорим?"
+        from curiosity import greeting
+        return "Привет"+address+"!"+(greeting(c) or " О чём сегодня поговорим?")
     if re.fullmatch(r"(?:как дела|как у тебя дела|как ты|как поживаешь|как настроение|как жизнь|как сам)(?: myai)?",key):
         return "Я готов работать и учиться. А у тебя как дела?"
     if re.fullmatch(r"(?:спасибо(?: большое)?|большое спасибо|благодарю|спасибочки)(?: тебя| тебе)?",key):

@@ -150,7 +150,7 @@ def develop(report, cancelled=lambda:False):
 @recorded_activity("Обучение нейросетей")
 def train(report, cancelled=lambda:False, only_changed=False):
     from neural_model import train_models, STARTER
-    from training_backend import train_words
+    from training_backend import train_words, train_brain
     from knowledge import training_pairs
     report(develop(report,cancelled))
     if cancelled():return "Обучение остановлено."
@@ -170,14 +170,17 @@ def train(report, cancelled=lambda:False, only_changed=False):
     import hashlib,json
     revision=hashlib.sha256(json.dumps([docs,corrections],ensure_ascii=False).encode('utf-8')).hexdigest()
     marker=DATA/'training_revision.txt'
-    if only_changed and marker.is_file() and (DATA/'words.npz').is_file() and marker.read_text(encoding='utf-8')==revision:
+    if only_changed and marker.is_file() and (DATA/'words.npz').is_file() and (DATA/'brain.npz').is_file() and marker.read_text(encoding='utf-8')==revision:
         return 'Новых учебных данных нет. Память актуальна.'
     status=train_models(DATA,docs,corrections,report,cancelled)
     if cancelled():return 'Обучение остановлено. Выполненные шаги сохранены.'
     corpus="\n".join("вопрос: "+q+" ответ: "+a for q,a in corrections+STARTER)+"\n"+"\n".join(docs)
     words=train_words(ROOT,DATA,corpus,report,cancelled)
     if cancelled():return 'Обучение остановлено. Выполненные шаги сохранены.'
+    brain=train_brain(ROOT,DATA,docs,corrections+STARTER,report,cancelled)
+    if cancelled():return 'Обучение остановлено. Выполненные шаги сохранены.'
     marker.write_text(revision,encoding='utf-8')
+    status+=f" • нейронное ядро внимания: {brain.steps} шагов, {brain.backend}, loss {brain.loss:.3f}"
     return status+f" • словесная модель: {words.steps} шагов, {len(words.vocab)-3} слов, {words.backend}"
 
 
@@ -207,6 +210,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
     from mind import interact as mind_interact,review_report,statistics as mind_statistics,contextual
     from reasoning import normalize
     from neural_model import NeuralRanker
+    from brain import Brain,GroundedRanker
     from experience import begin_question,finish_question,memory_command,repair_context,recalled_answer,recent_questions
     from repair_guide import reply as repair_reply
     from study import request_topic,overview
@@ -252,7 +256,8 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             public_search=False
             candidate=""; sources=[]; origin="memory"
             # Identity and memory commands always use the message as written.
-            result=identity(c,q,previous) or memory_command(c,q,exclude=ident)
+            from curiosity import interact as curiosity_interact
+            result=identity(c,q,previous) or curiosity_interact(c,q,exclude=ident) or memory_command(c,q,exclude=ident)
             if result is None and context.direct:
                 result=context.direct;origin="context"
             key=normalize(q)
@@ -324,7 +329,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                         origin="web_failed"
                     else:
                         report("Анализирую вопрос и ищу подходящие источники…")
-                        result,candidate,sources,records=search(query,NeuralRanker(DATA/"ranker.npz"))
+                        result,candidate,sources,records=search(query,GroundedRanker(NeuralRanker(DATA/"ranker.npz"),Brain(DATA/"brain.npz")))
                         public_search=bool(records)
                         if records:cache(c,actual,records)
                         from learning_loop import learn_from_search
@@ -376,8 +381,10 @@ def knowledge_report():
     rank=NeuralRanker(DATA/'ranker.npz')
     char=TinyLanguage(DATA/'language.npz')
     words=WordLanguage(DATA/'words.npz')
+    from brain import Brain
+    brain=Brain(DATA/'brain.npz')
     from quality import report as quality_report
-    return quality_report(DATA)+"\n\n"+"\n".join(f"{key}: {value}" for key,value in counts.items())+f"\n\nШаги ранжирования: {rank.steps}\nШаги символьной модели: {char.steps}\nШаги словесной модели: {words.steps}\nСловарь: {len(words.vocab)-3} слов\nПоследняя запись словесной модели: {words.backend}\n\nПроцент обучения показывает выполнение текущей задачи, не общий интеллект."
+    return quality_report(DATA)+"\n\n"+"\n".join(f"{key}: {value}" for key,value in counts.items())+f"\n\nШаги ранжирования: {rank.steps}\nШаги символьной модели: {char.steps}\nШаги словесной модели: {words.steps}\nСловарь: {len(words.vocab)-3} слов\nПоследняя запись словесной модели: {words.backend}\nЯдро внимания: {brain.steps} шагов; {brain.backend}; loss {brain.loss if brain.loss is not None else 'нет обучения'}\n\nПроцент обучения показывает выполнение текущей задачи, не общий интеллект."
     
 def main():
     from instance_lock import InstanceLock
@@ -403,7 +410,7 @@ def _main():
         root.after(5000,cleanup_helpers)
     from privacy import retain
     with db() as c:retain(c)
-    root.title('MyAI 2.5 Alpha — локальная нейросеть')
+    root.title('MyAI 2.6 Alpha — локальная нейросеть')
     root.geometry('1100x720')
     root.minsize(900,620)
     root.configure(bg='#101827')
@@ -804,8 +811,8 @@ def _main():
         if busy: return
         prompt=entry.get().strip() or last_question or 'myai'
         def generate():
-            from word_model import WordLanguage
-            return WordLanguage(DATA/'words.npz').generate(prompt)
+            from brain import Brain
+            return Brain(DATA/'brain.npz').generate(prompt,cancel=stop_scan.is_set)
         launch('Генерирую экспериментальный текст…',generate,lambda a:(log('Эксперимент (не фактологический ответ): '+a,'status'),status.set('Готов к работе')))
     genbtn=ttk.Button(actions,text='Тест модели',command=experimental)
     genbtn.pack(side='left',padx=5)
@@ -837,7 +844,7 @@ def _main():
     statsbtn=sidebar('Память и статистика',lambda:launch('Читаю статистику…',knowledge_report,lambda a:(log(a,'status'),status.set('Готов к работе'))))
     footer=ttk.Frame(panel)
     footer.grid(row=4,column=0,sticky='ew',pady=(10,0))
-    ttk.Label(footer,text='MyAI 2.5 Alpha').pack(side='left')
+    ttk.Label(footer,text='MyAI 2.6 Alpha').pack(side='left')
     ttk.Label(footer,textvariable=status,wraplength=325).pack(side='left',padx=12)
     def update_app():
         if busy:
@@ -946,6 +953,10 @@ def self_test():
             rank=NeuralRanker(path/'ranker.npz')
             lm=TinyLanguage(path/'language.npz')
             assert rank.w.size and lm.w.size and WordLanguage(path/'words.npz').w.size
+            from brain import Brain
+            model=Brain(path/'brain.npz')
+            assert model.train(['Учебный пример.'],[('Вопрос','Ответ')],steps=2) is not None
+            assert Brain(path/'brain.npz').steps==2
             assert query_from('поиск: тест')=='тест'
             assert compose('теплотрасса', [('test','','Теплотрасса в аварийном состоянии.')])
             from mind import interact

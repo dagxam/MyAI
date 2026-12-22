@@ -8,8 +8,10 @@ import threading
 import queue
 from word_model import WordLanguage
 
-def train_words(root,data,corpus,report,cancel):
-    path=data/"words.npz"
+def _train(root,data,corpus,report,cancel,kind):
+    from brain import Brain
+    model_class=Brain if kind=="brain" else WordLanguage
+    path=data/("brain.npz" if kind=="brain" else "words.npz")
     py=root/".venv"/"Scripts"/"python.exe"
     worker=root/"gpu_worker.py"
     if os.name=="nt" and py.is_file() and worker.is_file() and not cancel():
@@ -23,7 +25,7 @@ def train_words(root,data,corpus,report,cancel):
                     import ctypes
                     ctypes.windll.kernel32.SetDllDirectoryW(None)
                 try:
-                    p=subprocess.Popen([str(py),str(worker),"--corpus",str(source),"--model",str(path),"--cancel",str(flag)],
+                    p=subprocess.Popen([str(py),str(worker),"--corpus",str(source),"--model",str(path),"--cancel",str(flag),"--kind",kind],
                       stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",
                       cwd=root,env=env,creationflags=subprocess.CREATE_NO_WINDOW)
                 finally:
@@ -37,14 +39,27 @@ def train_words(root,data,corpus,report,cancel):
                     if cancel() and not flag.exists():flag.touch()
                     try:
                         line=messages.get(timeout=.1)
-                        if line.startswith(("CUDA:","Словесная модель:")):report(line)
+                        if line.startswith(("CUDA:","Словесная модель:","Нейронное ядро:")):report(line)
                     except queue.Empty:pass
                 reader.join();p.stdout.close()
                 if p.returncode==0:
-                    return WordLanguage(path)
+                    return model_class(path)
                 report("CUDA недоступна — продолжаю на CPU.")
         except OSError:
             report("CUDA недоступна — продолжаю на CPU.")
-    model=WordLanguage(path)
-    if not cancel():model.train(corpus,cancel=cancel,report=report)
+    model=model_class(path)
+    if not cancel():
+        if kind=="brain":
+            import json
+            docs,pairs=json.loads(corpus)
+            model.train(docs,pairs,cancel=cancel,report=report)
+        else:model.train(corpus,cancel=cancel,report=report)
     return model
+
+
+def train_words(root,data,corpus,report,cancel):
+    return _train(root,data,corpus,report,cancel,"words")
+
+def train_brain(root,data,docs,pairs,report,cancel):
+    import json
+    return _train(root,data,json.dumps([docs,pairs],ensure_ascii=False),report,cancel,"brain")

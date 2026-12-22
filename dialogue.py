@@ -55,7 +55,8 @@ def respond(q,c,data,previous="",check_confirmed=True):
     from study import records as study_records
     from document_index import candidates
     records=chain(((path,PureWindowsPath(path).stem,body) for path,body in candidates(c,query)),study_records(c))
-    ranker=NeuralRanker(data/"ranker.npz")
+    from brain import Brain, GroundedRanker
+    ranker=GroundedRanker(NeuralRanker(data/"ranker.npz"),Brain(data/"brain.npz"))
     selected=compose(query,records,ranker)
     if not selected:
         # Stored facts are local and do not leave the device.

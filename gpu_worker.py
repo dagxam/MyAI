@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--corpus",type=Path)
     parser.add_argument("--model",type=Path)
     parser.add_argument("--cancel",type=Path)
+    parser.add_argument("--kind",choices=("words","brain"),default="words")
     args=parser.parse_args()
     try:
         cp=cuda()
@@ -26,9 +27,15 @@ def main():
         print("CUDA: "+(name.decode(errors="replace") if isinstance(name,bytes) else str(name)),flush=True)
         if args.probe:return 0
         from word_model import WordLanguage
-        model=WordLanguage(args.model)
-        model.train(args.corpus.read_text(encoding="utf-8"),xp=cp,
-                    cancel=lambda:args.cancel.exists(),report=lambda s:print(s,flush=True))
+        source=args.corpus.read_text(encoding="utf-8")
+        options=dict(xp=cp,cancel=lambda:args.cancel.exists(),report=lambda s:print(s,flush=True))
+        if args.kind=="brain":
+            import json
+            from brain import Brain
+            docs,pairs=json.loads(source)
+            Brain(args.model).train(docs,pairs,**options)
+        else:
+            WordLanguage(args.model).train(source,**options)
         return 0
     except Exception as exc:
         print("CUDA unavailable: "+str(exc),flush=True)
