@@ -7,6 +7,10 @@ import os
 import re
 from pathlib import Path
 from device_scan import EXT, SKIP
+from vision import IMAGE_EXT
+
+# These formats are for deliberate study only, not a broader device index.
+STUDY_EXT=EXT | IMAGE_EXT | {'.py','.css','.js','.php'}
 
 MAX_FILES = 100
 MAX_BYTES = 20 * 1024 * 1024
@@ -22,7 +26,7 @@ def request(text):
         return None
     if re.search(r'\b(?:папк\w*|компьютер\w*|диск\w*|документ\w*|файл\w*)\b', q):
         return 'folder' if re.search(r'\b(?:папк\w*|компьютер\w*|диск\w*)\b', q) else 'file'
-    if re.search(r'\bкниг\w*\b|\.(?:pdf|docx|xlsx|txt|md|csv)\b', q):
+    if re.search(r'\b(?:книг\w*|картин\w*|фото\w*|изображени\w*|скриншот\w*)\b|\.(?:pdf|docx|xlsx|txt|md|csv|png|jpg|jpeg|bmp|tiff?|webp)\b', q):
         return 'file'
     return None
 
@@ -77,7 +81,7 @@ def candidates(paths, cancel):
         for p in source:
             if cancel():
                 return
-            if p.suffix.lower() not in EXT:
+            if p.suffix.lower() not in STUDY_EXT:
                 continue
             try:
                 p = safe_path(p)
@@ -113,11 +117,13 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
             old=c.execute("SELECT body FROM local_lessons WHERE path=?",(str(p),)).fetchone()
             text=extract(p)
             if not text or not text.strip():
+                if p.suffix.lower() in IMAGE_EXT:report("Текст не распознан: "+p.name+" (проверь качество изображения и установленные языки OCR).")
                 skipped+=1
                 continue
             # One more guard against accidentally memorizing credentials. It is
             # not a comprehensive personal-data detector; GUI warns accordingly.
-            if re.search(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:password|passwd|api[_ -]?key|access[_ -]?token|пароль)\s*[:=]\s*[^\s]{6,}",text,re.I):
+            from config_learning import safe as safe_material
+            if not safe_material(text):
                 skipped+=1
                 continue
             if len(text)>MAX_TEXT-total:
@@ -127,6 +133,8 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
                 continue
             total+=len(text)
             c.execute("INSERT OR REPLACE INTO local_lesson_index VALUES (?,?,?)",(str(p),*signature))
+            from reading_memory import record as record_read
+            record_read(c,str(p),text)
             if old and old[0]==text:
                 unchanged+=1
                 continue
@@ -141,22 +149,15 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
             errors+=1
     return added,unchanged,skipped,errors,limited
 
-def training_texts(c):
+def training_texts(c,phase=0):
     """Sample across long books, within the portable models' corpus budget."""
     setup(c)
     rows=c.execute("SELECT path, body FROM local_lessons ORDER BY updated DESC LIMIT 100").fetchall()
     if not rows:
         return []
     budget=max(1000,TRAIN_CHARS//len(rows))
+    from rehearsal import sample_text
     result=[]
     for path,body in rows:
-        if len(body)<=budget:
-            result.append(body)
-        else:
-            # Even coverage of the book, including its end; never concatenate
-            # unrelated passages as a single sentence.
-            n=min(8,max(1,budget//1000))
-            size=budget//n
-            offsets=[round(i*(len(body)-size)/max(1,n-1)) for i in range(n)]
-            result.extend(body[start:start+size] for start in offsets)
+        result.extend(sample_text(body,budget,phase))
     return result

@@ -55,6 +55,21 @@ def training_pairs(c):
         question="Какой прошлый опыт ремонта: "+symptom
         answer=f"Пользователь сообщил, что на устройстве {device or 'не указано'} помогло: {action}. Это результат конкретного случая."
         pairs.setdefault(normalize(question),(question,answer))
+    from coding_knowledge import training_examples as code_examples
+    for q,a in code_examples(c):
+        pairs.setdefault(normalize(q),(q,a))
+    from game_learning import training_examples as game_examples
+    for q,a in game_examples(c):
+        pairs.setdefault(normalize(q),(q,a))
+    from remembered import training_examples as note_examples
+    for q,a in note_examples(c):
+        pairs.setdefault(normalize(q),(q,a))
+    from syntax_learning import training_examples as syntax_examples
+    for q,a in syntax_examples(c):
+        pairs.setdefault(normalize(q),(q,a))
+    from desktop_control import training_examples as desktop_examples
+    for q,a in desktop_examples(c):
+        pairs.setdefault(normalize(q),(q,a))
     from mind import training_examples
     for q,a in training_examples(c):
         pairs.setdefault(normalize(q),(q,a))

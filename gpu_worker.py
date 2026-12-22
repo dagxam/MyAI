@@ -16,6 +16,9 @@ def cuda():
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--probe",action="store_true")
+    parser.add_argument("--steps",type=int)
+    parser.add_argument("--score-input",type=Path)
+    parser.add_argument("--score-output",type=Path)
     parser.add_argument("--corpus",type=Path)
     parser.add_argument("--model",type=Path)
     parser.add_argument("--cancel",type=Path)
@@ -25,10 +28,36 @@ def main():
         cp=cuda()
         name=cp.cuda.runtime.getDeviceProperties(0)["name"]
         print("CUDA: "+(name.decode(errors="replace") if isinstance(name,bytes) else str(name)),flush=True)
-        if args.probe:return 0
+        if args.probe:
+            # A bounded, warmed-up representative matrix batch gives a rough
+            # training backend preference; the real inference path also
+            # measures end-to-end latency.
+            import numpy as np,time
+            a=np.ones((16,96,48),dtype=np.float32);b=np.ones((48,96),dtype=np.float32)
+            x=cp.asarray(a);y=cp.asarray(b)
+            for _ in range(3):a@b;x@y
+            cp.cuda.Stream.null.synchronize()
+            start=time.perf_counter()
+            for _ in range(20):a@b
+            cpu=time.perf_counter()-start
+            start=time.perf_counter()
+            for _ in range(20):x@y
+            cp.cuda.Stream.null.synchronize()
+            gpu=time.perf_counter()-start
+            free,_=cp.cuda.runtime.memGetInfo()
+            print("GPU training preferred: "+("yes" if gpu<cpu*.85 and free>=128*1024*1024 else "no"),flush=True)
+            return 0
+        if args.score_input and args.score_output:
+            import json
+            from brain import Brain
+            payload=json.loads(args.score_input.read_text(encoding="utf-8"))
+            scores=Brain(args.model).score_batch(payload["question"],payload["candidates"][:48],xp=cp)
+            args.score_output.write_text(json.dumps(scores),encoding="utf-8")
+            return 0
         from word_model import WordLanguage
         source=args.corpus.read_text(encoding="utf-8")
         options=dict(xp=cp,cancel=lambda:args.cancel.exists(),report=lambda s:print(s,flush=True))
+        if args.steps is not None:options["steps"]=max(1,min(320,args.steps))
         if args.kind=="brain":
             import json
             from brain import Brain

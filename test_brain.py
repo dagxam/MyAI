@@ -29,6 +29,7 @@ class BrainTests(unittest.TestCase):
             loaded.train(docs,pairs,steps=5)
             self.assertEqual(Brain(path).steps,125)
             self.assertTrue(np.isfinite(loaded.score('Из чего вода?','Из молекул.')))
+            self.assertTrue(np.isfinite(loaded.score('Очень длинный русский вопрос '*20,'Длинный ответ с кириллицей '*20)))
             self.assertIsInstance(loaded.generate('Из чего вода?',length=10),str)
 
     def test_attention_cannot_see_future_and_cancel_keeps_checkpoint(self):
@@ -65,7 +66,7 @@ class BrainTests(unittest.TestCase):
                 self.assertIn('незнакомая планета',desktop.answer('Задай мне вопрос'))
                 self.assertIn('учебный пример',desktop.answer('Ответ: Планета Зорб — выдуманная планета.'))
                 self.assertIn('выдуманная планета',desktop.answer('Где находится незнакомая планета Зорб?'))
-                self.assertIn('нейронное ядро внимания',desktop.train(lambda s:None,only_changed=True))
+                self.assertIn('Новых учебных данных нет',desktop.train(lambda s:None,only_changed=True))
                 self.assertEqual(Brain(data/'brain.npz').steps,160)
 
 if __name__=='__main__':unittest.main()

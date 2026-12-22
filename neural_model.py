@@ -177,6 +177,8 @@ def train_models(data, docs, corrections, report=lambda s:None,cancel=lambda:Fal
     corpus.extend("вопрос: "+q+"\nответ: "+a for q,a in pairs[:900])
     ranker=NeuralRanker(Path(data)/"ranker.npz")
     lm=TinyLanguage(Path(data)/"language.npz")
-    ranker.train(pairs,cancel=cancel,report=report)
-    if not cancel(): lm.train("\n".join(corpus),cancel=cancel,report=report)
+    from compute_runtime import profile
+    plan=profile()
+    ranker.train(pairs,steps=plan.rank_steps,cancel=cancel,report=report)
+    if not cancel(): lm.train("\n".join(corpus),steps=plan.char_steps,cancel=cancel,report=report)
     return f"CPU • шаги ранжирования: {ranker.steps} • языковой модели: {lm.steps}"

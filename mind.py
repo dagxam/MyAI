@@ -37,7 +37,7 @@ def node(text):
     words=[]
     for w in normalize(text).split():
         if re.fullmatch(r"[а-я]+",w) and len(w)>=4:
-            for ending in ("иями","ами","ями","ого","ему","ому","ыми","ими","иях","ях","ах","ом","ем","ою","ею","ый","ий","ая","яя","ое","ее","ые","ие","ых","их","ую","юю","ов","ев","ам","ям","ой","ей","а","я","у","ю","о","е","ы","и","ь"):
+            for ending in ("иями","ами","ями","ого","ему","ому","ыми","ими","им","иях","ях","ах","ом","ем","ою","ею","ый","ий","ая","яя","ое","ее","ые","ие","ых","их","ую","юю","ов","ев","ам","ям","ой","ей","а","я","у","ю","о","е","ы","и","ь"):
                 if w.endswith(ending) and len(w)-len(ending)>=3:
                     w=w[:-len(ending)];break
         words.append(w)
@@ -92,6 +92,7 @@ class Proof:
     evidence:tuple
     dependencies:frozenset
     depth:int=0
+    support:tuple=()
 
 def render(key):
     a,rel,b,pos=key
@@ -105,16 +106,20 @@ def conditions(atom):
             return [x[0] for x in parts]
     return [atom]
 
-def missing_conditions(c,goal,proofs,valid):
+def missing_atoms(c,goal,proofs,valid):
     import json
     options=[]
     for a,b in c.execute("SELECT premise,conclusion FROM mind_rules LIMIT 500"):
         if tuple(json.loads(b))!=goal:continue
         required=conditions(tuple(json.loads(a)))
-        missing=[render(k) for k in required if k not in proofs or not valid(proofs[k])]
+        missing=[k for k in required if k not in proofs or not valid(proofs[k])]
         if missing:options.append(missing)
-    if options:
-        return "Пока не могу подтвердить вывод. По одному из правил нужно ещё проверить " + " и ".join(min(options,key=len))+". Уточни это или напиши «Факт: …»."
+    return min(options,key=len) if options else []
+
+def missing_conditions(c,goal,proofs,valid):
+    missing=missing_atoms(c,goal,proofs,valid)
+    if missing:
+        return "Пока не могу подтвердить вывод. По одному из правил нужно ещё проверить " + " и ".join(map(render,missing))+". Уточни это или напиши «Факт: …»."
 
 def contextual(c,q,previous):
     text=q.strip().rstrip("?!. ")
@@ -153,11 +158,23 @@ def closure(c):
     labels={}
     # Prefer user premises over extracted document premises if equal, while
     # keeping positive and negative claims distinct.
-    rows=c.execute("""SELECT subject,relation,object,positive,text,source FROM mind_claims
+    rows=c.execute("""SELECT subject,relation,object,positive,text,source,kind FROM mind_claims
                        ORDER BY CASE kind WHEN 'user' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,rowid DESC LIMIT ?""",(LIMIT,))
-    for a,r,b,p,t,src in rows:
+    from reflection import decisions
+    choices=decisions(c)
+    for a,r,b,p,t,src,kind in rows:
+        chosen=choices.get((a,r,b))
+        if chosen and p!=chosen[0]:continue
         key=(a,r,b,p)
-        proofs.setdefault(key,Proof(t,(f"{t} [{src}]",),frozenset({key})))
+        if chosen and src=="Уточнение пользователя":kind="confirmed"
+        evidence=f"{t} [{src}]"
+        support=(key,kind,src)
+        previous=proofs.get(key)
+        if previous is None:
+            proofs[key]=Proof(t,(evidence,),frozenset({key}),0,(support,))
+        elif support not in previous.support and len(previous.support)<8:
+            previous.evidence=(*previous.evidence,evidence)
+            previous.support=(*previous.support,support)
         for rel,pattern in PATTERNS:
             if rel!=r:continue
             match=re.fullmatch(pattern,t,re.I)
@@ -180,7 +197,8 @@ def closure(c):
         else:
             a,r,b,pos=key
             text=f"{labels.get(a,a)} {'не ' if not pos else ''}{RELATIONS[r]} {labels.get(b,b)}"
-        proofs[key]=Proof(text,evidence,deps,depth)
+        support=tuple(dict.fromkeys(item for p in parts for item in p.support))
+        proofs[key]=Proof(text,evidence,deps,depth,support)
         return True
     for _ in range(MAX_DEPTH):
         changed=False
@@ -203,9 +221,25 @@ def closure(c):
         if not changed:break
     return proofs,valid,labels
 
+def confidence(p):
+    """A transparent evidence grade, never an invented probability."""
+    categories=defaultdict(set)
+    sources=defaultdict(set)
+    for key,kind,source in p.support:
+        categories[key].add(kind)
+        sources[key].add(source)
+    if not categories:return "Оснований пока недостаточно."
+    confirmed=all(kinds & {"user","confirmed"} for kinds in categories.values())
+    if p.depth:
+        return ("Условный вывод: все исходные утверждения сообщены или подтверждены пользователем."
+                if confirmed else "Условный вывод: часть предпосылок взята из непроверенных материалов.")
+    if confirmed:return "Основание подтверждено пользователем, но не проверено независимо."
+    if max(map(len,sources.values()))>1:return "Утверждение встречается в нескольких источниках; это не доказывает их независимость или достоверность."
+    return "Основание — один непроверенный источник."
+
 def explain(p):
     evidence="\n".join(f"• {v}" for v in p.evidence[:10])
-    return f"{'Логический вывод' if p.depth else 'Сведения в памяти'}: {p.text}.\n\nОснование:\n{evidence}\n\nВывод зависит от исходных сведений; их достоверность не подтверждается самим рассуждением."
+    return f"{'Логический вывод' if p.depth else 'Сведения в памяти'}: {p.text}.\n\nОснование:\n{evidence}\n\nОценка основания: {confidence(p)}\nВывод зависит от исходных сведений; их достоверность не подтверждается самим рассуждением."
 
 def query(c,q,graph=None):
     """Return a supported logical answer, or None to allow normal retrieval."""
@@ -254,7 +288,7 @@ def query(c,q,graph=None):
         return "\n\n".join(explain(p) for p in results[:5]) if results else "Пока нет новых логических выводов. Добавь связанные факты или условные правила."
     return None
 
-def interact(c,q):
+def interact(c,q,data=None,previous=""):
     setup(c)
     text=q.strip()
     forget=re.fullmatch(r"(?:забудь|отмени)\s+факт\s*:\s*(.+)",text,re.I)
@@ -262,6 +296,10 @@ def interact(c,q):
         item=parse(forget[1],plain=True)
         if not item:return "Укажи именно то утверждение, которое нужно отозвать."
         deleted=c.execute("DELETE FROM mind_claims WHERE subject=? AND relation=? AND object=? AND positive=? AND kind='user'",item[0]).rowcount
+        from reflection import setup as setup_reflection,revoke_confirmation
+        setup_reflection(c)
+        deleted+=c.execute("DELETE FROM resolved_claims WHERE subject=? AND relation=? AND object=? AND positive=?",item[0]).rowcount
+        deleted+=revoke_confirmation(c,item[0])
         deleted+=c.execute("DELETE FROM facts WHERE name=?",(normalize(item[1]),)).rowcount
         return "Утверждение отозвано. Будущие выводы будут пересчитаны; запись диалога сохранена." if deleted else "Такого утверждения пользователя в логической памяти нет."
     rule=re.fullmatch(r"(?:правило\s*:\s*)?если\s+(.+?),\s*то\s+(.+)",text,re.I)
@@ -275,7 +313,8 @@ def interact(c,q):
     if claim:
         save_claim(c,claim,"Сообщено пользователем","user")
         if explicit:c.execute("INSERT OR REPLACE INTO facts VALUES (?,?)",(normalize(claim[1]),claim[1]))
-        return "Запомнил как сообщённое тобой сведение: "+claim[1]+". Буду учитывать при логических выводах."
+        from phrasing import remembered
+        return remembered(c,q,claim[1],data,previous)
     return query(c,q)
 
 def sync(c):
@@ -285,19 +324,36 @@ def sync(c):
     from reasoning import split_sentences
     count=0
     sources=[]
-    for path,body in c.execute("SELECT path,substr(body,1,60000) FROM documents ORDER BY rowid DESC LIMIT 300"):
+    from rehearsal import sample_text
+    def add_book(path,body):
+        for segment in sample_text(body,60000):
+            if len(body)>60000:
+                # A cut-off first or last sentence cannot establish a fact.
+                first=re.search(r"[.!?\n]",segment)
+                start=0 if body.startswith(segment) else (first.end() if first else len(segment))
+                last=max(segment.rfind("."),segment.rfind("!"),segment.rfind("?"),segment.rfind("\n"))
+                end=len(segment) if body.endswith(segment) else last+1
+                segment=segment[start:end]
+            if segment:sources.append((segment,"Документ: "+path,"document"))
+    for path,body in c.execute("SELECT path,body FROM documents ORDER BY rowid DESC LIMIT 300"):
         if PureWindowsPath(path).is_absolute() or path.startswith("/") or path=="Характеристики устройства":continue
-        sources.append((body,"Документ: "+path,"document"))
+        add_book(path,body)
     from local_study import setup as setup_local
     setup_local(c)
-    for path,body in c.execute("SELECT path,substr(body,1,60000) FROM local_lessons ORDER BY updated DESC LIMIT 100"):
-        sources.append((body,"Документ: "+path,"document"))
+    for path,body in c.execute("SELECT path,body FROM local_lessons ORDER BY updated DESC LIMIT 100"):
+        add_book(path,body)
+    from study import setup as setup_study
+    setup_study(c)
+    for url,body in c.execute("SELECT url,substr(body,1,40000) FROM study_materials WHERE kind IN ('official','article') ORDER BY fetched_at DESC LIMIT 50"):
+        sources.append((body,"Сетевой источник (не проверен): "+url,"document"))
     for table in ("corrections","approved_knowledge"):
         sources.extend((answer,"Подтверждённое знание: "+question,"confirmed") for question,answer in c.execute("SELECT question,answer FROM "+table+" ORDER BY rowid DESC LIMIT 250"))
-    for body,source,kind in sources:
+    seen=set()
+    for body,source,kind in sorted(sources,key=lambda item:item[2]!="confirmed"):
         for sentence in split_sentences(body):
             claim=parse(sentence)
-            if claim:
+            if claim and (claim[0],source) not in seen:
+                seen.add((claim[0],source))
                 save_claim(c,claim,source,kind);count+=1
                 if count>=LIMIT-200:return count
     return count

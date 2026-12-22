@@ -2,7 +2,7 @@
 import os
 import ctypes
 from pathlib import Path
-EXT = {'.pdf','.docx','.xlsx','.txt','.md','.csv'}
+EXT = {'.pdf','.docx','.xlsx','.txt','.md','.csv','.html','.htm','.json','.ini','.cfg','.conf','.yaml','.yml','.toml','.xml'}
 SKIP = {'windows','program files','program files (x86)','programdata','appdata','system volume information','$recycle.bin','recovery','local_data','.git','.venv','node_modules','credentials','secrets','passwords','browser','browsers','chrome','firefox','edge','mozilla','ssh','gnupg','onedrive','dropbox','google drive','build','dist','logs','backups','models','__pycache__'}
 def scan_files(education, project, cancelled, folders=()):
     roots = [education]+list(folders)

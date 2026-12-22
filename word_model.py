@@ -82,6 +82,27 @@ class WordLanguage:
             for k,a in zip(names,vals):setattr(self,k,a)
             atomic_save(self.path,steps=self.steps,vocab=np.asarray(self.vocab),backend=self.backend,**dict(zip(names,vals)))
         return loss
+    def score(self,prompt,candidate):
+        """Learned word-sequence preference; not a factuality estimate."""
+        if not self.steps:return 0.0
+        index={w:i for i,w in enumerate(self.vocab)}
+        tokens=tokenize(candidate)
+        if not tokens:return -1.0
+        ctx=([0]*CONTEXT+self.ids(prompt))[-CONTEXT:]
+        known=0;total=0.
+        for token in tokens[:80]:
+            value=index.get(token,1)
+            if value!=1:
+                x=self.e[np.asarray(ctx[-CONTEXT:])].reshape(-1)
+                h=np.tanh(x@self.w+self.b)
+                logits=h@self.o[:,:len(self.vocab)]+self.c[:len(self.vocab)]
+                maxv=float(logits.max())
+                total+=float(logits[value]-maxv-np.log(np.exp(logits-maxv).sum()))
+                known+=1
+            ctx.append(value)
+        coverage=known/min(80,len(tokens))
+        return float(np.clip(coverage-.5+(total/max(1,known))/10.,-1.,1.))
+
     def generate(self,prompt,length=35):
         if not self.steps:return "Сначала обучи словесную модель."
         available=len(self.vocab)

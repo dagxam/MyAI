@@ -269,7 +269,7 @@ from pathlib import Path
 for line in Path('requirements-desktop.txt').read_text(encoding='utf-8').splitlines():
     name,wanted=line.split(';',1)[0].strip().split('==')
     assert version(name)==wanted,(name,version(name),wanted)
-import pypdf,docx,openpyxl,PyInstaller,numpy
+import pypdf,docx,openpyxl,PyInstaller,numpy,tkinterdnd2
 """
     probe=subprocess.run([str(py),"-c",probe_code],cwd=ROOT,capture_output=True,timeout=60)
     if probe.returncode:
@@ -286,8 +286,11 @@ import pypdf,docx,openpyxl,PyInstaller,numpy
     stage.mkdir(parents=True)
     say("Building a fresh MyAI.exe. This may take several minutes.")
     runtime="runtime_"+str(time.time_ns())
+    worker_sources=[]
+    for name in ("gpu_worker.py","brain.py","word_model.py","neural_model.py","compute_runtime.py"):
+        worker_sources.extend(["--add-data",str(ROOT/name)+":gpu_runtime"])
     run([py,"-m","PyInstaller","--noconfirm","--clean","--onedir","--contents-directory",runtime,"--windowed",
-         "--exclude-module","cupy","--add-data",str(ROOT/"maintenance.py")+":trusted","--name","MyAI","--distpath",dist,"--workpath",stage/"work","--specpath",stage,
+         "--exclude-module","cupy","--add-data",str(ROOT/"maintenance.py")+":trusted",*worker_sources,"--name","MyAI","--distpath",dist,"--workpath",stage/"work","--specpath",stage,
          str(ROOT/"desktop.py")])
     dist=dist/"MyAI"
     exe=dist/"MyAI.exe"

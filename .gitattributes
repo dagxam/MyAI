@@ -1,2 +1,20 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Exclude local knowledge and credentials from source-only archives, even if
+# an older checkout happens to track them despite .gitignore.
+/memory.json export-ignore
+/local_data export-ignore
+/memory export-ignore
+/models export-ignore
+/data export-ignore
+/backups export-ignore
+/logs export-ignore
+/projects export-ignore
+*.npz export-ignore
+*.sqlite* export-ignore
+.env* export-ignore
+*.pem export-ignore
+*.key export-ignore
+/education/* export-ignore
+/education/.gitkeep -export-ignore

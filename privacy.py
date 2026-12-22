@@ -90,8 +90,20 @@ def purge_external(c):
     setup_local(c)
     c.execute("DELETE FROM local_lessons")
     c.execute("DELETE FROM local_lesson_index")
+    from reading_memory import erase_sources
+    erase_sources(c,paths)
     # Drafts may quote a deleted source. Confirmed facts/history are separate.
     c.execute("DELETE FROM mind_reviews")
     from mind import sync
     sync(c)
+    from coding_knowledge import sync as rebuild_code
+    rebuild_code(c)
+    # Older grammar examples did not retain individual source IDs. Clear the
+    # derived cache; the next training pass rebuilds it from retained inputs.
+    from syntax_learning import setup as setup_syntax
+    setup_syntax(c)
+    c.execute("DELETE FROM syntax_examples WHERE source='corpus'")
+    from presence import setup as setup_presence
+    setup_presence(c)
+    c.execute("DELETE FROM presence_phrases")
     return len(paths)

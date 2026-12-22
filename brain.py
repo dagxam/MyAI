@@ -140,7 +140,7 @@ class Brain:
     def score(self,question,candidate):
         """Conditional improvement over an unprompted baseline, not truth."""
         if not self.steps:return 0.
-        q=encode(question)[-CONTEXT//2:]
+        q=encode(question)[-(CONTEXT//2-1):]
         a=encode(candidate)[:CONTEXT//2]
         if not a:return 0.
         def loss(prefix):
@@ -149,6 +149,38 @@ class Brain:
             prob=softmax(logits,np)[0,len(prefix)-1:]
             return float(-np.log(np.maximum(prob[np.arange(len(a)),a],1e-8)).mean())
         return float(np.clip(loss([BOS,ANSWER])-loss([BOS]+q+[ANSWER]),-1,1))
+
+    def score_batch(self,question,candidates,xp=np):
+        """Batched conditional scores on CPU or compatible GPU, same weights."""
+        if not self.steps:return [0.]*len(candidates)
+        texts=list(candidates)
+        q=encode(question)[-(CONTEXT//2-1):]
+        params={k:xp.asarray(v) for k,v in self.params.items()}
+        out=[]
+        for start in range(0,len(texts),8):
+            group=texts[start:start+8]
+            answers=[encode(x)[:CONTEXT//2] for x in group]
+            length=max((len(a) for a in answers),default=0)
+            if not length:out.extend([0.]*len(group));continue
+            def batch_loss(prefix):
+                n=len(prefix)+length-1
+                ids=np.full((len(group),n),PAD,np.int32)
+                targets=np.full((len(group),length),PAD,np.int32)
+                mask=np.zeros((len(group),length),bool)
+                for i,a in enumerate(answers):
+                    seq=prefix+a
+                    ids[i,:len(seq)-1]=seq[:-1]
+                    targets[i,:len(a)]=a
+                    mask[i,:len(a)]=True
+                logits,_=self.forward(xp.asarray(ids),params,xp)
+                prob=softmax(logits[:,len(prefix)-1:len(prefix)-1+length],xp)
+                rows=xp.arange(len(group))[:,None];cols=xp.arange(length)[None,:]
+                vals=-xp.log(xp.maximum(prob[rows,cols,xp.asarray(targets)],1e-8))
+                m=xp.asarray(mask)
+                return (vals*m).sum(axis=1)/xp.maximum(m.sum(axis=1),1)
+            values=xp.clip(batch_loss([BOS,ANSWER])-batch_loss([BOS]+q+[ANSWER]),-1,1)
+            out.extend(np.asarray(values if xp is np else xp.asnumpy(values),dtype=float).tolist())
+        return out
 
     def generate(self,prompt,length=160,cancel=lambda:False):
         if not self.steps:return "Сначала обучи нейронное ядро."
@@ -172,10 +204,21 @@ class GroundedRanker:
     def __init__(self,ranker,brain):
         self.ranker=ranker;self.brain=brain
     def scores(self,question,candidates):
-        base=self.ranker.scores(question,candidates)
-        if not self.brain.steps:return base
+        if not self.brain.steps:return self.ranker.scores(question,candidates)
+        from compute_runtime import profile,rank_scores,parallel_rank_possible
+        count=min(profile().candidates,len(candidates))
+        texts=list(candidates)[:count]
+        if parallel_rank_possible(count):
+            from concurrent.futures import ThreadPoolExecutor
+            # CPU performs the ordinary ranker while GPU computes learned
+            # attention scores; only combine evidence-qualified candidates.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                job=pool.submit(rank_scores,self.brain,question,texts)
+                base=self.ranker.scores(question,candidates)
+                scores=job.result()
+        else:
+            base=self.ranker.scores(question,candidates)
+            scores=rank_scores(self.brain,question,texts)
         result=np.asarray(base,dtype=float).copy()
-        # Bounded cost on old computers and bounded influence on source rank.
-        for i in range(min(12,len(candidates))):
-            result[i]+=.3*self.brain.score(question,candidates[i])
+        for i,value in enumerate(scores):result[i]+=.3*value
         return result
