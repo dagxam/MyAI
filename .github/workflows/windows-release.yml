@@ -3,10 +3,16 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a verified release (main branch only)"
+        required: false
+        type: boolean
+        default: false
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: myai-windows-release
+  group: myai-windows-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
   build:
@@ -33,10 +39,21 @@ jobs:
           path: MyAI-Windows.zip
           if-no-files-found: error
           retention-days: 30
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MyAI-Windows
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $tag = "windows-${{ github.run_id }}-${{ github.run_attempt }}"
           gh release create $tag MyAI-Windows.zip --target "${{ github.sha }}" --title "MyAI Windows ${{ github.run_number }}" --notes "Verified Windows build" --latest
