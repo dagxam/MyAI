@@ -2,6 +2,78 @@
 import re
 from reasoning import normalize
 
+GREETING_WORDS=("ассалам алейкум","салам алейкум","добрый день","доброе утро","добрый вечер",
+                "здравствуйте","здравствуй","приветик","привет","превет","салам","здорово")
+MOOD_QUESTION=r"(?:как дела|как у тебя дела|как твои дела|как ты|как ты поживаешь|как поживаешь|как настроение|как у тебя настроение|как жизнь|как сам|как сама|как себя чувствуешь|как у тебя все|ну как ты)"
+ACTIVITY_QUESTION=r"(?:что делаешь|что ты делаешь|чем занят|чем ты занят|что нового|как работаешь|чем занимаешься|чем ты занимаешься)"
+PURPOSE_QUESTIONS={"зачем ты","зачем ты нужен","зачем ты создан","зачем тебя создали","почему тебя создали",
+                    "для чего ты","для чего ты нужен","для чего тебя создали","какая у тебя задача",
+                    "какое у тебя назначение","какая твоя цель","зачем ты существуешь","в чем твоя задача"}
+CAPABILITY_QUESTIONS={"что ты умеешь","что умеешь","что ты можешь","что можешь","твои возможности","что ты умеешь делать",
+                      "чем ты можешь помочь","как ты учишься","как ты обучаешься","как ты устроен","как ты работаешь"}
+WHO_QUESTIONS={"кто ты","ты кто","кто ты такой","ты кто такой","кто ты такая","ты кто такая","кто ты вообще","ты кто вообще","расскажи о себе","ты человек"}
+NAME_QUESTIONS={"как тебя зовут","как тебя звать","твое имя","как твое имя","как к тебе обращаться","какое у тебя имя","тебя как зовут","тебя как звать","как тебя зовут сейчас","как тебя называют"}
+IDENTITY_QUESTIONS=(WHO_QUESTIONS-{"ты человек"})|NAME_QUESTIONS
+CAPABILITY_QUESTIONS|={"ты что умеешь","ты что можешь","а что ты умеешь","что ты умеешь делать","что ты умеешь"}
+PURPOSE_QUESTIONS|={"ты зачем нужен","ты для чего","а зачем ты нужен","для чего ты создан"}
+
+def _one_edit(a,b):
+    if a==b:return 0
+    if min(len(a),len(b))<3 or abs(len(a)-len(b))>1:return 9
+    if len(a)==len(b):
+        different=[i for i,(x,y) in enumerate(zip(a,b)) if x!=y]
+        return 1 if len(different)==1 or (len(different)==2 and different[1]==different[0]+1 and a[different[0]]==b[different[1]] and a[different[1]]==b[different[0]]) else 9
+    short,long=(a,b) if len(a)<len(b) else (b,a)
+    return 1 if any(long[:i]+long[i+1:]==short for i in range(len(long))) else 9
+
+def basic_intent(key):
+    """Small reversible typo tolerance only for harmless conversational intent."""
+    groups={"who":WHO_QUESTIONS-{"ты человек"},"name":NAME_QUESTIONS,
+            "purpose":PURPOSE_QUESTIONS,"capability":CAPABILITY_QUESTIONS}
+    key=normalize(key)
+    for intent,aliases in groups.items():
+        if key in aliases:return intent
+    words=key.split()
+    if not 2<=len(words)<=6:return None
+    # Require exact roles/short words; never rewrite factual names or commands.
+    # At most two one-character errors in otherwise similar complete phrases.
+    matches=[]
+    for intent,aliases in groups.items():
+        for alias in aliases:
+            target=alias.split()
+            if len(words)!=len(target):continue
+            distances=[_one_edit(a,b) for a,b in zip(words,target)]
+            if max(distances)<=1 and sum(distances)<=min(2,len(words)-1):
+                matches.append((sum(distances),intent))
+    if not matches:return None
+    smallest=min(n for n,_ in matches)
+    best={i for n,i in matches if n==smallest}
+    return next(iter(best)) if len(best)==1 else None
+
+
+def basic_role_reply(key):
+    intent=basic_intent(key)
+    if intent=="purpose":
+        return ("Я нужен, чтобы помогать тебе с вопросами и задачами.","Моя задача — учиться и помогать тебе."),("Могу изучать разрешённые материалы и запоминать твои уточнения.","Буду постепенно накапливать знания и опыт.")
+    if intent=="capability":
+        return ("Я учусь на разрешённых материалах и исправлениях.","Могу искать ответы в своей памяти, учиться и решать простые задачи."),("Если чего-то не знаю, уточню у тебя.","Работаю локально; интернет доступен только с разрешения.")
+    return None
+
+
+def greeting_parts(key,assistant_name):
+    """Split only a recognized greeting; leave the substantive remainder intact."""
+    names=tuple(dict.fromkeys(x for x in (normalize(assistant_name),"myai") if x))
+    for greeting in GREETING_WORDS:
+        for form in (greeting,*(greeting+" "+n for n in names),*(n+" "+greeting for n in names)):
+            if key==form:return greeting,""
+            if key.startswith(form+" "):
+                remainder=key[len(form)+1:]
+                for name in names:
+                    if remainder.startswith(name+" "):remainder=remainder[len(name)+1:]
+                    if remainder.endswith(" "+name):remainder=remainder[:-len(name)-1]
+                return greeting,remainder
+    return "",key
+
 def reply(c,q,data=None,previous=""):
     from phrasing import choose,preference
     changed=preference(c,q)
@@ -11,13 +83,29 @@ def reply(c,q,data=None,previous=""):
     address=", "+name[0] if name and len(name[0])<=40 else ""
     def say(starts,ends=("",)):
         return choose(c,q,starts,ends,data,previous)
-    if re.fullmatch(r"(?:привет|приветик|здравствуй|здравствуйте|добрый день|доброе утро|добрый вечер|салам|салам алейкум|ассалам алейкум|превет)(?: myai)?",key):
+    greeting_word,remainder=greeting_parts(key,identity_name(c))
+    if greeting_word and (not remainder or re.fullmatch(MOOD_QUESTION,remainder) or re.fullmatch(ACTIVITY_QUESTION,remainder) or basic_intent(remainder) in {"who","name"} or basic_role_reply(remainder)):
         from curiosity import greeting
         starts=("Привет"+address+"!","Здравствуй"+address+"!","Приветствую"+address+"!")
-        if "салам" in key:starts=("Ва алейкум ассалам"+address+"!","Салам"+address+"!")
+        if "салам" in greeting_word:starts=("Ва алейкум ассалам"+address+"!","Салам"+address+"!")
         intro=greeting(c)
+        if basic_intent(remainder) in {"who","name"}:
+            response=identity(c,remainder,previous,data)
+            if response:return say(tuple(g+" "+response for g in starts),(intro.strip(),) if intro else ("",))
+        role=basic_role_reply(remainder)
+        if role:
+            openings,ends=role
+            return say(tuple(g+" "+m for g in starts for m in openings),(intro.strip(),) if intro else ends)
+        if re.fullmatch(MOOD_QUESTION,remainder):
+            openings=tuple(g+" "+m for g in starts for m in ("Всё в порядке, готов учиться.","Я на связи и готов работать.","Готов продолжить обучение."))
+            return say(openings,(intro.strip(),) if intro else ("А как ты?","Как у тебя дела?","Что нового у тебя?"))
+        if re.fullmatch(ACTIVITY_QUESTION,remainder):
+            openings=tuple(g+" "+m for g in starts for m in ("Сейчас общаюсь с тобой.","Готов изучать новое."))
+            return say(openings,(intro.strip(),) if intro else ("Чем займёмся?","Что будем изучать?"))
         return starts[0]+intro if intro else say(starts,("О чём сегодня поговорим?","Чем займёмся?","Что хочешь обсудить?"))
-    if re.fullmatch(r"(?:как дела|как у тебя дела|как ты|как поживаешь|как настроение|как жизнь|как сам)(?: myai)?",key):
+    role=basic_role_reply(key)
+    if role:return say(*role)
+    if re.fullmatch(MOOD_QUESTION+r"(?: myai)?",key):
         return say(("Я готов работать и учиться.","Я на связи и могу продолжать обучение.","Могу продолжить наши задачи."),("А у тебя как дела?","А у тебя что нового?","А у тебя какие планы?"))
     if re.fullmatch(r"(?:спасибо(?: большое)?|большое спасибо|благодарю|спасибочки)(?: тебя| тебе)?",key):
         return say(("Пожалуйста"+address+"!","Пожалуйста"+address+", обращайся!"),("Если хочешь, продолжим.","Обращайся.",""))
@@ -66,6 +154,17 @@ def identity(c,q,previous="",data=None):
         c.execute("DELETE FROM profile_memory WHERE subject=?",(subject,))
     custom=read("assistant_name")
     user=read("name")
+    intent=basic_intent(key)
+    if intent=="who":
+        from phrasing import choose
+        return choose(c,q,(f"Меня зовут {name}. Я твой локальный помощник.",f"Я {name}, твой обучаемый помощник."),("",),data,previous)
+    if intent=="name":
+        from phrasing import choose
+        return choose(c,q,(f"Меня зовут {name}.",f"Моё имя — {name}."),("",),data,previous)
+    role=basic_role_reply(key)
+    if role:
+        from phrasing import choose
+        return choose(c,q,*role,data,previous)
     if key in {"забудь свое имя","сбрось свое имя","верни имя myai","забудь как я тебя назвал"}:
         forget("assistant_name")
         return "Снова буду представляться как MyAI. Старые сообщения остались в истории."

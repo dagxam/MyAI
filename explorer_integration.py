@@ -1,6 +1,6 @@
 """Opt-in per-user Explorer menu and local handoff to the running MyAI.
 
-The registry command never contains user-provided executable paths. Folder
+The registry command never contains user-provided executable paths. File and folder
 arguments are data, and the receiving GUI confirms access before training.
 """
 import json
@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 
 KEY=r"Software\Classes\Directory\shell\MyAI.Study"
+FILE_KEY=r"Software\Classes\*\shell\MyAI.Study"
+KEYS=(KEY,FILE_KEY)
 MARKER="MyAI desktop study v1"
 MAX_PENDING=20
 
@@ -25,40 +27,64 @@ def command(executable=None,script=None):
 def expected_command():
     return command(script=None if getattr(sys,"frozen",False) else Path(__file__).with_name("desktop.py"))
 
-def install():
-    if os.name!="nt":raise OSError("Контекстное меню Проводника доступно только в Windows.")
-    import winreg
-    cmd=expected_command()
+def _refresh():
+    # Windows 11 commonly exposes classic shell verbs under "Show more options".
+    # Notify Explorer to refresh its association cache.
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,KEY) as key:
-            try:marker=winreg.QueryValueEx(key,"MyAIOwner")[0]
-            except FileNotFoundError:marker=None
-            if marker!=MARKER:raise OSError("Пункт с таким именем уже принадлежит другой программе.")
-    except FileNotFoundError:pass
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,KEY,0,winreg.KEY_WRITE) as key:
-        winreg.SetValueEx(key,"",0,winreg.REG_SZ,"Изучить с MyAI")
-        winreg.SetValueEx(key,"MyAIOwner",0,winreg.REG_SZ,MARKER)
-        with winreg.CreateKeyEx(key,"command",0,winreg.KEY_WRITE) as sub:
-            winreg.SetValueEx(sub,"",0,winreg.REG_SZ,cmd)
-    return cmd
+        import ctypes
+        ctypes.windll.shell32.SHChangeNotify(0x08000000,0,None,None)
+    except (AttributeError,OSError):pass
 
-def installed():
-    if os.name!="nt":return False
-    import winreg
+def _owner(winreg,path):
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,KEY) as key:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,path) as key:
+            try:return winreg.QueryValueEx(key,"MyAIOwner")[0]
+            except FileNotFoundError:return ""
+    except FileNotFoundError:return None
+
+def _exact(winreg,path):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,path) as key:
             if winreg.QueryValueEx(key,"MyAIOwner")[0]!=MARKER:return False
             with winreg.OpenKey(key,"command") as sub:
                 return winreg.QueryValueEx(sub,"")[0]==expected_command()
     except OSError:return False
 
-def remove():
-    if not installed():return False
+def install():
+    if os.name!="nt":raise OSError("Контекстное меню Проводника доступно только в Windows.")
     import winreg
-    # Delete only our own exact registered command, not other shell verbs.
-    winreg.DeleteKey(winreg.HKEY_CURRENT_USER,KEY+r"\command")
-    winreg.DeleteKey(winreg.HKEY_CURRENT_USER,KEY)
-    return True
+    cmd=expected_command()
+    # Check every key before modifying either, so an unrelated verb is untouched.
+    for path in KEYS:
+        if _owner(winreg,path) not in (None,MARKER):
+            raise OSError("Пункт с таким именем уже принадлежит другой программе.")
+    for path in KEYS:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,path,0,winreg.KEY_WRITE) as key:
+            winreg.SetValueEx(key,"",0,winreg.REG_SZ,"Изучить с MyAI")
+            winreg.SetValueEx(key,"MyAIOwner",0,winreg.REG_SZ,MARKER)
+            winreg.SetValueEx(key,"MultiSelectModel",0,winreg.REG_SZ,"Single")
+            with winreg.CreateKeyEx(key,"command",0,winreg.KEY_WRITE) as sub:
+                winreg.SetValueEx(sub,"",0,winreg.REG_SZ,cmd)
+    _refresh()
+    return cmd
+
+def installed():
+    if os.name!="nt":return False
+    import winreg
+    return all(_exact(winreg,path) for path in KEYS)
+
+def remove():
+    if os.name!="nt":return False
+    import winreg
+    removed=False
+    # Delete only our own exact registered command, including legacy folder-only installation.
+    for path in KEYS:
+        if not _exact(winreg,path):continue
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER,path+r"\command")
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER,path)
+        removed=True
+    if removed:_refresh()
+    return removed
 
 def inbox(data):
     p=Path(data)/"explorer_inbox"
@@ -69,7 +95,7 @@ def inbox(data):
 
 def enqueue(data,folder):
     p=Path(folder)
-    if not p.is_absolute() or not p.is_dir():raise ValueError("Выбери существующую папку.")
+    if not p.is_absolute() or not (p.is_dir() or p.is_file()):raise ValueError("Выбери существующий файл или папку.")
     queue=inbox(data)
     if len(list(queue.glob("*.json")))>=MAX_PENDING:raise OSError("Очередь уже заполнена.")
     ident=uuid.uuid4().hex
@@ -93,7 +119,7 @@ def pop(data):
             if not isinstance(item,dict) or not isinstance(item.get("folder"),str):continue
             age=time.time()-float(item.get("created",0))
             folder=Path(item["folder"])
-            if not 0<=age<=300 or not folder.is_absolute() or not folder.is_dir():continue
+            if not 0<=age<=300 or not folder.is_absolute() or not (folder.is_dir() or folder.is_file()):continue
             return str(folder)
         except (OSError,ValueError,TypeError):continue
         finally:

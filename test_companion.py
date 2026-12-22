@@ -22,6 +22,30 @@ class AvatarTests(unittest.TestCase):
             self.assertEqual(avatar.classify(status,**kwargs),expected)
         self.assertEqual(list(avatar.SKINS),["robot"])
         self.assertEqual(avatar.clamp(-1000,2000,1280,800),(0,615))
+    def test_ready_uses_green_eyes_and_check_not_button(self):
+        for state in ("idle","happy"):
+            canvas=MagicMock()
+            avatar.draw_frame(canvas,"robot",state,.5)
+            self.assertFalse(any(call.kwargs.get("text") in ("Готов","Готово!") for call in canvas.create_text.call_args_list))
+            self.assertTrue(any(call.kwargs.get("fill")==avatar.READY_GREEN for call in canvas.create_oval.call_args_list))
+            self.assertTrue(any(call.args==(142,21,147,26,155,16) and call.kwargs.get("fill")==avatar.READY_GREEN for call in canvas.create_line.call_args_list))
+        canvas=MagicMock()
+        avatar.draw_frame(canvas,"robot","learn",.5,50)
+        self.assertTrue(any(call.kwargs.get("text")=="Учусь…" for call in canvas.create_text.call_args_list))
+        self.assertFalse(any(call.args==(142,21,147,26,155,16) for call in canvas.create_line.call_args_list))
+    def test_only_real_left_click_opens_chat(self):
+        pet=avatar.DesktopPet.__new__(avatar.DesktopPet)
+        pet.on_chat=MagicMock()
+        pet.on_settings=MagicMock()
+        pet.drag=None;pet.moved=False;pet.popup_open=True
+        pet.release(MagicMock())
+        pet.on_chat.assert_not_called()
+        pet.popup_open=False
+        pet.release(MagicMock())
+        pet.on_chat.assert_not_called()
+        pet.drag=(1,1,1,1)
+        pet.release(MagicMock())
+        pet.on_chat.assert_called_once()
     def test_every_frame_renders(self):
         canvas=MagicMock()
         for state in avatar.STATE_LABELS:

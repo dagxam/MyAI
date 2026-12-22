@@ -12,6 +12,8 @@ def now():
 
 def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS history (question TEXT, answer TEXT)")
+    c.execute("""CREATE TABLE IF NOT EXISTS answer_evidence (
+        history_id INTEGER PRIMARY KEY, detail TEXT NOT NULL)""")
     c.execute("""CREATE TABLE IF NOT EXISTS dialogue_meta (
         history_id INTEGER PRIMARY KEY, created_at TEXT NOT NULL,
         state TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '')""")

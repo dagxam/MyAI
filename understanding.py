@@ -40,6 +40,11 @@ def analyze(text):
     key=re.sub(INTRO,"",key).strip()
     key=re.sub(r"\s+пожалуйста$","",key)
     intent="topic"
+    # Natural Russian definition questions can place the topic first:
+    # "Москва это что?", "SSD — что это?". Keep the original subject.
+    postfix=re.fullmatch(r"(.+?) (?:это что|что это|что такое)",key)
+    if postfix and 1<=len(postfix[1].split())<=6:
+        key="что такое "+postfix[1]
     for label,pat in PATTERNS:
         m=re.match(pat,key)
         if m:
@@ -47,6 +52,8 @@ def analyze(text):
             # Keep qualifiers such as a year, date or price of a specific item.
             key=key[m.end():];break
     words=tuple(w for w in key.split() if w not in FILLER)
+    if intent=="definition" and len(words)==2 and words[0] in {"слово","словом"}:
+        words=words[1:]
     if intent=="procedure":
         words=tuple(ACTIONS.get(w,w) for w in words)
     return Question(intent,words,tuple(w for w in words if w in NEGATION))

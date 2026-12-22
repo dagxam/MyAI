@@ -10,6 +10,7 @@ import tkinter as tk
 W,H=184,155
 TRANSPARENT="#ff00ff"
 INK="#152643"
+READY_GREEN="#71E6A2"
 STATE_LABELS={
     "idle":"Готов", "walk":"Гуляю", "think":"Думаю…",
     "opening":"Открываю папку…", "opening_app":"Запускаю…", "book":"Читаю книгу…", "folder":"Изучаю папку", "search":"Ищу ответ…", "learn":"Учусь…", "web":"Изучаю в сети",
@@ -71,7 +72,7 @@ def robot(c,x,y,phase,state,scale=1.0,mirror=False):
     bob=math.sin(phase*3)*1.5
     foot=math.sin(phase*15)*5 if state in ("walk","folder") else 0
     angry=state in ("conflict","error")
-    accent="#F66D75" if angry else "#73E1D2" if state in ("listen","speak") else "#A9BBFF"
+    accent="#F66D75" if angry else READY_GREEN if state in ("idle","happy") else "#73E1D2" if state in ("listen","speak") else "#A9BBFF"
     shell="#F6A2A7" if angry else "#E7EFFC"
     # shadow, feet, body
     oval(-44,47,44,55,fill="#5B7896",outline="")
@@ -171,15 +172,20 @@ def draw_frame(c,skin,state,phase,progress=0,network=False,auto=False,caption=""
             for i in range(2):
                 r=7+i*6+(int(phase*4)%2)
                 c.create_arc(138-r,52-r,138+r,52+r,start=-65,extent=130,style="arc",outline="#73E1D2",width=2)
-        elif state=="happy":
-            c.create_text(145,21,text="✦",font=("Segoe UI",18,"bold"),fill="#8BF6B8")
+        elif state in ("idle","happy"):
+            c.create_oval(136,9,161,34,fill="#183A37",outline=READY_GREEN,width=2)
+            c.create_line(142,21,147,26,155,16,fill=READY_GREEN,width=3,capstyle="round",joinstyle="round")
         elif state in ("conflict","error"):
             c.create_text(145,20,text="!",font=("Segoe UI",19,"bold"),fill="#F66D75")
-    rounded(c,9,119,175,149,10,fill="#233B59",outline="#6487BE",width=1)
-    label=caption if state=="presence" and caption else STATE_LABELS[state]
-    c.create_text(92,133,text=label,font=("Segoe UI",8 if len(label)>16 else 10,"bold"),width=140,justify="center",fill="white")
-    if network:c.create_oval(15,127,23,135,fill="#6BE8BC",outline="")
-    if auto:c.create_oval(161,127,169,135,fill="#FBD978",outline="")
+    # An idle companion uses its green eyes and check badge instead of a
+    # permanent button-like "Готов" status bar. Tasks keep a readable label.
+    ready=state in ("idle","happy")
+    if not ready:
+        rounded(c,9,119,175,149,10,fill="#233B59",outline="#6487BE",width=1)
+        label=caption if state=="presence" and caption else STATE_LABELS[state]
+        c.create_text(92,133,text=label,font=("Segoe UI",8 if len(label)>16 else 10,"bold"),width=140,justify="center",fill="white")
+    if network:c.create_oval(15,127,23,135,fill="#6BE8BC",outline=INK if ready else "")
+    if auto:c.create_oval(161,127,169,135,fill="#FBD978",outline=INK if ready else "")
     if state in ("folder","learn","web","book"):
         value=max(0,min(100,float(progress)))
         c.create_line(31,143,153,143,fill="#526A88",width=2)
@@ -250,10 +256,14 @@ class DesktopPet:
             self.anchor=clamp(wx+dx,wy+dy,self.root.winfo_screenwidth(),self.root.winfo_screenheight())
             self.place(*self.anchor)
     def release(self,event):
+        if self.drag is None or self.popup_open:
+            self.drag=None;self.moved=False
+            return
         moved=self.moved;self.drag=None;self.moved=False
         if moved:self.on_settings(x=self.anchor[0],y=self.anchor[1])
         else:self.on_chat()
     def context(self,event):
+        self.drag=None;self.moved=False
         if self.menu is not None:
             try:self.menu.destroy()
             except tk.TclError:pass

@@ -135,10 +135,17 @@ def resolve_premise(c,answer,pending):
 def ask_gap(c,question):
     from curiosity import get,put
     from privacy import sensitive
-    if sensitive(question) or len(question)>300 or len(terms(question))<2:
+    from understanding import analyze
+    intent=analyze(question)
+    meaningful=terms(question)
+    if sensitive(question) or len(question)>300 or not meaningful or (len(meaningful)<2 and intent.intent not in {"definition","location","person","purpose","cause"}):
         return ""
     old=get(c,"learning.pending_question")
-    if old:return ""
+    if old:
+        # Keep previous evidence requests instead of teaching the wrong answer.
+        if normalize(old)==normalize(question):
+            return "\n\nЭтот вопрос ещё открыт. Если знаешь ответ, напиши «Ответ: …»."
+        return ""
     from mind import parse,closure,missing_atoms,render,opposite
     goal_text=re.sub(r"^(?:верно ли|правда ли|следует ли)\s*,?\s*(?:что\s+)?","",question.strip().rstrip("?"),flags=re.I)
     goal=parse(goal_text,plain=True)
@@ -155,7 +162,10 @@ def ask_gap(c,question):
                     put(c,"learning.pending_premise",json.dumps([list(atom),premise],ensure_ascii=False))
                     return "\n\nУточни одно звено: верно ли, что "+premise+"? Напиши «Ответ: да» или «Ответ: нет», при желании объясни."
     put(c,"learning.pending_question",question)
-    return "\n\nПоможешь мне разобраться? Напиши «Ответ: …» с объяснением; я сохраню и изучу его."
+    if intent.intent=="definition" and intent.subject:
+        topic=" ".join(intent.subject)
+        return "\n\nМожешь объяснить, что означает «"+topic+"»? Напиши «Ответ: …» или дай пример употребления."
+    return "\n\nПоможешь разобраться именно с этим вопросом? Напиши «Ответ: …» с объяснением; я сохраню и изучу его."
 
 NUM=r"[+-]?\d{1,15}(?:[.,]\d{1,8})?"
 EXPR=rf"{NUM}\s*(?:[+*/×÷−-]|плюс|минус|умножить на|разделить на)\s*{NUM}"

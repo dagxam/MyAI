@@ -28,10 +28,12 @@ def delete_history(c,ids=None):
     # Also delete derived review drafts and matching unverified search cache.
     from reasoning import normalize
     from dialogue_context import erase
+    from experience import setup as setup_experience
+    setup_experience(c)
     if ids is None:
         erase(c)
         count=c.execute("SELECT count(*) FROM history").fetchone()[0]
-        for table in ("history","dialogue_meta","mind_reviews","online_cache"):
+        for table in ("history","dialogue_meta","answer_evidence","mind_reviews","online_cache"):
             c.execute("DELETE FROM "+table)
         return count
     ids=tuple(dict.fromkeys(int(i) for i in ids))
@@ -42,6 +44,7 @@ def delete_history(c,ids=None):
         erase(c,ident)
         c.execute("DELETE FROM history WHERE rowid=?",(ident,))
         c.execute("DELETE FROM dialogue_meta WHERE history_id=?",(ident,))
+        c.execute("DELETE FROM answer_evidence WHERE history_id=?",(ident,))
         c.execute("DELETE FROM mind_reviews WHERE history_id=?",(ident,))
         c.execute("DELETE FROM online_cache WHERE question=?",(normalize(row[0]),))
         count+=1

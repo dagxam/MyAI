@@ -94,13 +94,16 @@ def candidates(paths, cancel):
                 seen.add(key)
                 yield p
 
-def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
+def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False, processed=None):
     setup(c)
     import time
     added=unchanged=skipped=errors=total=0
     limited=False
     attempted=0
+    if processed is None:processed=set()
     for p in candidates(paths,cancel):
+        key=os.path.normcase(str(p))
+        if key in processed:continue
         if attempted >= MAX_FILES or total >= MAX_TEXT:
             limited=True
             break
@@ -109,8 +112,10 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
             signature=(stat.st_mtime_ns,stat.st_size)
             if c.execute("SELECT mtime,size FROM local_lesson_index WHERE path=?",(str(p),)).fetchone()==signature:
                 unchanged+=1
+                processed.add(key)
                 continue
             attempted+=1
+            processed.add(key)
             if stat.st_size > MAX_BYTES:
                 skipped+=1
                 continue
@@ -126,11 +131,16 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
             if not safe_material(text):
                 skipped+=1
                 continue
-            if len(text)>MAX_TEXT-total:
-                # Do not silently import a partial book.
-                limited=True
+            if len(text)>MAX_TEXT:
+                # A single oversized document needs a separate segmented importer.
                 skipped+=1
+                report("Документ превышает безопасный предел: "+p.name)
                 continue
+            if len(text)>MAX_TEXT-total:
+                # Continue with this entire document in the next bounded batch.
+                processed.discard(key)
+                limited=True
+                break
             total+=len(text)
             c.execute("INSERT OR REPLACE INTO local_lesson_index VALUES (?,?,?)",(str(p),*signature))
             from reading_memory import record as record_read
@@ -148,6 +158,24 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False):
         except Exception:
             errors+=1
     return added,unchanged,skipped,errors,limited
+
+
+def collect_batches(c,paths,extract,report=lambda s:None,cancel=lambda:False,max_batches=5):
+    """Continue the same approved scope in bounded portions, without rereading
+    unchanged/failed files or treating a partial document as a complete lesson.
+    """
+    totals=[0,0,0,0]
+    processed=set();limited=False
+    for n in range(max_batches):
+        if cancel():break
+        report(f"Изучаю материалы — порция {n+1}")
+        counts=collect(c,paths,extract,report,cancel,processed)
+        for i,k in enumerate(counts[:4]):totals[i]+=k
+        limited=counts[4]
+        if not limited or cancel():break
+        # A batch cannot be retried forever if no new path progressed.
+        if not any(counts[:4]):break
+    return (*totals,bool(limited))
 
 def training_texts(c,phase=0):
     """Sample across long books, within the portable models' corpus budget."""

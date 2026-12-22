@@ -228,11 +228,11 @@ def train(report, cancelled=lambda:False, only_changed=False, rehearsal=False):
 
 @recorded_activity("Обучение по локальным материалам")
 def study_local(paths,report,cancelled,train_even_if_empty=False,rehearse=False):
-    from local_study import collect
+    from local_study import collect_batches
     with db() as c:
-        added,old,skipped,errors,limited=collect(c,paths,extract,report,cancelled)
-    result=f"Изучено новых/изменённых материалов: {added}; уже изучено: {old}; пропущено: {skipped}; ошибок: {errors}."
-    if limited:result+="\nДостигнут лимит одной сессии. Выбери меньшую группу файлов или раздели слишком большой документ."
+        added,old,skipped,errors,limited=collect_batches(c,paths,extract,report,cancelled)
+    result=f"Изучено новых/изменённых материалов: {added}; ранее изученных (без изменений): {old}; пропущено: {skipped}; ошибок: {errors}."
+    if limited:result+="\nДостигнут предел непрерывной задачи. Повтори изучение этой же папки: я продолжу с оставшихся материалов."
     if cancelled():return result+"\nОбучение остановлено."
     if added or old or train_even_if_empty:
         report("Обновляю знания и обучаю нейросети на разрешённых материалах…")
@@ -404,6 +404,14 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             from curiosity import interact as curiosity_interact
             from photo_memory import interact as photo_interact
             result=photo_interact(c,q) or identity(c,q,previous,DATA) or curiosity_interact(c,q,exclude=ident) or memory_command(c,q,exclude=ident)
+            if result is None and (normalize(q) in {"покажи источники","источники","покажи источник","откуда ты это знаешь","откуда такое знание"} or context.kind=="detail"):
+                prior=previous_answer(c,ident)
+                evidence=c.execute("SELECT detail FROM answer_evidence WHERE history_id=?",(prior[0],)).fetchone() if prior else None
+                if evidence:
+                    result=evidence[0];origin="conversation" if context.kind!="detail" else "context"
+                elif normalize(q) in {"покажи источники","источники","покажи источник","откуда ты это знаешь","откуда такое знание"}:
+                    result=prior[2] if prior and ("Источники:" in prior[2] or "Основание:" in prior[2] or "Источник:" in prior[2]) else "Не сохранил отдельные источники для предыдущего ответа."
+                    origin="conversation"
             if result is None and context.direct:
                 result=context.direct;origin="context"
             key=normalize(q)
@@ -428,6 +436,11 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                 result=create_project(c,ROOT,q);origin="project"
                 from experience import journal
                 journal(c,"Практический навык PHP","done" if result.startswith("Готово!") else "recorded",q)
+            if result is None:
+                import re
+                if re.match(r"^(?:создай|напиши|сделай|разработай) (?:мне )?(?:новое )?(?:приложение|программу)\b",key):
+                    result="Какое приложение тебе нужно и что оно должно делать? Пока я умею создавать простые страницы по изученным примерам. Если для задачи не хватает навыка, дай мне учебный код или объяснение."
+                    origin="practical"
             if result is None and key in {"покажи новые ответы","новые ответы","какие вопросы ты еще не решил","что ты еще не знаешь","неотвеченные вопросы"}:
                 result=review_report(c)
             if result is None and key in {"как ты развиваешься","как ты думаешь","статистика интеллекта","что ты умеешь выводить"}:
@@ -521,6 +534,14 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                 result+=ask_gap(c,actual)
             if result.startswith("Спасибо, я сохранил") and "учебный пример" in result and q.strip().lower().startswith(("ответ","место:","предмет:","описание фото:")):
                 learned=1
+            style=c.execute("SELECT value FROM profile_memory WHERE subject='speech.style'").fetchone()
+            if origin in {"documents","web"} and context.kind!="detail" and (not style or style[0]!="подробно"):
+                from reasoning import compact_grounded_answer
+                shortened=compact_grounded_answer(actual,result)
+                if shortened:
+                    c.execute("INSERT OR REPLACE INTO answer_evidence VALUES (?,?)",(ident,result))
+                    # The verified candidate remains complete for explicit confirmation.
+                    result=shortened
             finish_question(c,ident,result,origin)
             remember(c,ident,context,origin,public_search)
         if learned and not cancelled():
@@ -856,9 +877,13 @@ def _main(initial_folder=None):
             entry.delete(0,"end");log("Вы: "+question,"user")
     def study_from_explorer(path):
         from windows_study import in_system
+        from local_study import STUDY_EXT
         hidden=root.state()=="withdrawn"
         open_chat()
         if in_system(path):choose_windows(path,keep_pet=hidden)
+        elif Path(path).is_file() and Path(path).suffix.lower() not in STUDY_EXT:
+            messagebox.showinfo("Изучить с MyAI","Этот формат ещё не поддерживается. Исходный файл не изменён.",parent=root)
+            if hidden and pet is not None:hide_chat()
         else:start_study((path,),keep_pet=hidden)
     def paste_for_study():
         if busy:return
@@ -963,6 +988,9 @@ def _main(initial_folder=None):
     bottom.columnconfigure(0,weight=1)
     entry=ttk.Entry(bottom,font=('Segoe UI',12),style='Composer.TEntry')
     entry.grid(row=0,column=0,sticky='ew',ipady=8,padx=(0,8))
+    from chat_clipboard import install as install_clipboard
+    install_clipboard(entry)
+    install_clipboard(chat,readonly=True)
     def choose_transfer(hint=None,question=None):
         if busy:return
         from portable import transfer, target_path, TransferError, SpaceError, Cancelled
@@ -1453,7 +1481,26 @@ def _main(initial_folder=None):
     # the very same existing controls, preserving all permission dialogs.
     from avatar import DesktopPet
     from privacy import get as ui_get,set_value as ui_set
+    compact_view=False
+    def layout_chat(compact):
+        nonlocal compact_view
+        # The pet normally shows only the conversation, with all controls
+        # still available from its right-click menu and via the full window.
+        if compact==compact_view:return
+        compact_view=compact
+        sidebar_shell=left.master.master
+        if compact:
+            sidebar_shell.grid_remove()
+            panel.grid_configure(column=0,columnspan=2)
+            root.minsize(630,430)
+            root.geometry("740x570")
+        else:
+            sidebar_shell.grid()
+            panel.grid_configure(column=1,columnspan=1)
+            root.minsize(940,640)
+            root.geometry("1160x760")
     def open_chat():
+        layout_chat(pet is not None and pet.visible)
         root.deiconify()
         root.lift()
         entry.focus_set()
@@ -1462,8 +1509,8 @@ def _main(initial_folder=None):
         pet.show()
         root.withdraw()
     def ordinary_window():
-        open_chat()
         if pet is not None:pet.hide()
+        open_chat()
         save_pet(mode="window")
     def show_pet():
         if pet is not None:
@@ -1510,7 +1557,7 @@ def _main(initial_folder=None):
             explorer_active=False
             status.set("Меню Проводника выключено")
             return
-        if not messagebox.askyesno("Контекстное меню Windows","Добавить в контекстное меню папок Windows пункт «Изучить с MyAI» для текущего пользователя? Он действует только при явном выборе папки и подтверждении обучения. При выходе из MyAI пункт удаляется.",parent=root):return
+        if not messagebox.askyesno("Контекстное меню Windows","Добавить в контекстное меню файлов и папок Windows пункт «Изучить с MyAI» для текущего пользователя? Он действует только при явном выборе папки и подтверждении обучения. При выходе из MyAI пункт удаляется.",parent=root):return
         try:
             install()
             with db() as c:ui_set(c,"explorer_menu",True)
@@ -1587,7 +1634,6 @@ def _main(initial_folder=None):
             ("Перенести MyAI",with_chat(transferbtn.invoke),ready),
             ("Обновить",with_chat(updatebtn.invoke),ready)]
         return [
-            ("Открыть чат",open_chat,True),
             ("Я здесь",i_am_here,True),
             (mark("Замечать возвращение",presence_enabled.get()),toggle_presence,os.name=="nt"),
             ("Микрофон",microphone,ready),
@@ -1650,7 +1696,7 @@ def _main(initial_folder=None):
                     # Parent the choice on the companion, not on a withdrawn chat.
                     parent=pet.win if pet is not None else root
                 else:parent=root
-                if messagebox.askyesno("MyAI в Проводнике","Добавить пункт «Изучить с MyAI» в контекстное меню папок Windows? Доступ к содержимому будет подтверждаться отдельно.",parent=parent):
+                if messagebox.askyesno("MyAI в Проводнике","Добавить пункт «Изучить с MyAI» в контекстное меню файлов и папок Windows? Доступ к содержимому будет подтверждаться отдельно.",parent=parent):
                     try:
                         install();explorer_active=True
                         with db() as c:ui_set(c,"explorer_menu",True)
@@ -1662,6 +1708,17 @@ def _main(initial_folder=None):
         root.after(250,lambda:study_from_explorer(initial_folder))
     root.after(1000,explorer_poll)
     root.after(3000,presence_poll)
+    from conversation_bootstrap import needed as starter_needed, initialize as starter_initialize
+    def initial_dialogue_training():
+        if closing or not starter_needed(DATA):return
+        if busy:
+            root.after(2000,initial_dialogue_training)
+            return
+        def completed(value):
+            log(value,"status")
+            status.set("Готов к работе")
+        launch("Обучаю основы общения…",lambda:starter_initialize(DATA,report,stop_scan.is_set),completed)
+    root.after(1800,initial_dialogue_training)
     poll()
     entry.focus_set()
     root.mainloop()

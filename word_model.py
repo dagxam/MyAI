@@ -1,5 +1,5 @@
 """Own word-level neural language model, trained from random weights.
-Fixed max vocabulary; append-only token IDs across checkpoints.
+Growing bounded vocabulary; append-only token IDs across checkpoints.
 The model is experimental, not a source of facts.
 """
 from pathlib import Path
@@ -9,7 +9,8 @@ import re
 import numpy as np
 from neural_model import atomic_save
 
-CAPACITY, CONTEXT, EMBED, HIDDEN = 2048, 8, 24, 96
+CAPACITY, CONTEXT, EMBED, HIDDEN = 8192, 8, 24, 96
+INITIAL_CAPACITY=2048
 SPECIAL = ["<pad>","<unk>","<end>"]
 
 def tokenize(text):
@@ -19,22 +20,35 @@ class WordLanguage:
     def __init__(self,path):
         self.path=Path(path); self.rng=np.random.default_rng(2026)
         self.vocab=SPECIAL.copy(); self.steps=0; self.backend="CPU"
-        self.e=self.rng.normal(0,.08,(CAPACITY,EMBED)).astype(np.float32)
+        self.capacity=INITIAL_CAPACITY
+        self.e=self.rng.normal(0,.08,(self.capacity,EMBED)).astype(np.float32)
         self.w=self.rng.normal(0,1/math.sqrt(CONTEXT*EMBED),(CONTEXT*EMBED,HIDDEN)).astype(np.float32)
         self.b=np.zeros(HIDDEN,np.float32)
-        self.o=self.rng.normal(0,1/math.sqrt(HIDDEN),(HIDDEN,CAPACITY)).astype(np.float32)
-        self.c=np.zeros(CAPACITY,np.float32)
+        self.o=self.rng.normal(0,1/math.sqrt(HIDDEN),(HIDDEN,self.capacity)).astype(np.float32)
+        self.c=np.zeros(self.capacity,np.float32)
         if self.path.is_file():
             with np.load(self.path,allow_pickle=False) as f:
                 self.vocab=f["vocab"].tolist(); self.steps=int(f["steps"])
                 self.backend=str(f["backend"].item()) if "backend" in f else "CPU"
-                if self.vocab[:3]!=SPECIAL or len(self.vocab)>CAPACITY or len(set(self.vocab))!=len(self.vocab):
+                capacity=f["e"].shape[0] if f["e"].ndim==2 else 0
+                if capacity not in (2048,4096,8192) or self.vocab[:3]!=SPECIAL or len(self.vocab)>capacity or len(set(self.vocab))!=len(self.vocab):
                     raise ValueError("Повреждён словарь языковой модели")
-                for k in ("e","w","b","o","c"):
+                expected={"e":(capacity,EMBED),"w":(CONTEXT*EMBED,HIDDEN),"b":(HIDDEN,),"o":(HIDDEN,capacity),"c":(capacity,)}
+                for k,shape in expected.items():
                     val=f[k]
-                    if val.shape!=getattr(self,k).shape or not np.isfinite(val).all():
+                    if val.shape!=shape or not np.isfinite(val).all():
                         raise ValueError("Повреждены веса словесной модели")
                     setattr(self,k,val.astype(np.float32))
+                self.capacity=capacity
+    def grow(self,needed):
+        size=self.capacity
+        while size<min(needed,CAPACITY):size*=2
+        if size==self.capacity:return
+        extra=size-self.capacity
+        self.e=np.concatenate((self.e,self.rng.normal(0,.08,(extra,EMBED)).astype(np.float32)),axis=0)
+        self.o=np.concatenate((self.o,self.rng.normal(0,1/math.sqrt(HIDDEN),(HIDDEN,extra)).astype(np.float32)),axis=1)
+        self.c=np.pad(self.c,(0,extra))
+        self.capacity=size
     def ids(self,text):
         index={w:i for i,w in enumerate(self.vocab)}
         return [index.get(w,1) for w in tokenize(text)]
@@ -43,8 +57,11 @@ class WordLanguage:
         words=tokenize(corpus[:400000])
         if len(words)<CONTEXT+1:return None
         known=set(self.vocab)
-        self.vocab.extend(w for w,_ in Counter(words).most_common(CAPACITY) if w not in known)
-        self.vocab=self.vocab[:CAPACITY]
+        new=[w for w,_ in Counter(words).most_common() if w not in known][:CAPACITY-len(self.vocab)]
+        if len(self.vocab)+len(new)>self.capacity:
+            self.grow(len(self.vocab)+len(new))
+            report(f"Расширил словарь до {self.capacity-3} слов без потери старых весов.")
+        self.vocab.extend(new)
         index={w:i for i,w in enumerate(self.vocab)}
         ids=np.asarray([index.get(w,1) for w in words],dtype=np.int32)
         names=("e","w","b","o","c")

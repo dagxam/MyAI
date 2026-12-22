@@ -16,6 +16,68 @@ class LanguageDevelopmentTests(unittest.TestCase):
     def tearDown(self):
         self.patch.stop();self.temp.cleanup()
     def ask(self,q):return desktop.answer(q)
+    def test_combined_greeting_and_status(self):
+        for phrase in ("Привет, как ты?", "Добрый вечер! Как твои дела?", "Салам, как поживаешь?",
+                       "Привет, что делаешь?", "Здравствуй, MyAI, как у тебя настроение?"):
+            reply=self.ask(phrase)
+            self.assertNotIn("Не нашёл",reply)
+            self.assertTrue(any(x in reply.lower() for x in ("готов","общаюсь","на связи","учиться","обучение")),reply)
+            with desktop.db() as c:
+                self.assertEqual(c.execute("SELECT origin FROM dialogue_meta ORDER BY history_id DESC LIMIT 1").fetchone()[0],"conversation")
+        self.ask("Твоё имя будет Альфа")
+        self.assertIn("готов",self.ask("Привет, Альфа, как ты?").lower())
+        with desktop.db() as c:
+            from conversation import reply
+            self.assertIsNone(reply(c,"Привет, что такое SSD?",self.data))
+    def test_basic_role_dialogue_from_empty_memory(self):
+        for phrase in ("Зачем ты?", "Для чего ты нужен?", "Почему тебя создали?", "Что ты можешь?", "Как ты устроен?", "Привет, кто ты?", "Привет, зачем ты?", "Ты кто?", "Ты кто такой?", "ты кто ткой?", "ты что умееш?"):
+            answer=self.ask(phrase)
+            self.assertNotIn("Не нашёл",answer)
+            self.assertTrue(any(x in answer.lower() for x in ("помога","помощник","учить","учусь","учиться","задач")),answer)
+        self.ask("Твоё имя будет Альфа")
+        self.assertIn("Альфа",self.ask("Привет, как тебя зовут?"))
+        self.assertIn("Альфа",self.ask("Как тибя завут?"))
+        from conversation import basic_intent
+        self.assertIsNone(basic_intent("Кто такой Пушкин?"))
+        self.assertIsNone(basic_intent("Как зовут моего друга?"))
+        self.assertIsNone(basic_intent("Удали все файлы"))
+    def test_local_definition_concise_sources_on_request(self):
+        from clipboard_learning import save
+        with desktop.db() as c:
+            save(c,"Москва находится в Евразии. Москва находится в России. Москва — столица России, город федерального значения, центр Центрального федерального округа. Московская область в состав не входит.")
+        self.assertEqual(self.ask("Москва это что?"),"По изученному материалу: Москва — столица России.")
+        details=self.ask("Покажи источники")
+        self.assertIn("Источники:",details)
+        self.assertIn("Учебный текст из буфера",details)
+        self.assertIn("город федерального значения",details)
+        with desktop.db() as c:
+            from privacy import delete_history
+            delete_history(c)
+            self.assertEqual(c.execute("SELECT count(*) FROM answer_evidence").fetchone()[0],0)
+    def test_web_answer_keeps_sources_off_chat_but_available(self):
+        rows=[{"url":"https://example.org/a","title":"Зебры","text":"Зебры являются полосатыми животными.","kind":"snippet"}]
+        with patch("web_search.retrieve",return_value=(rows,[])):
+            answer=desktop.answer("Что такое зебры?",online=True)
+        self.assertIn("полосатыми",answer)
+        self.assertIn("не проверены независимо",answer)
+        self.assertNotIn("https://",answer)
+        self.assertIn("https://example.org/a",self.ask("Покажи источники"))
+    def test_natural_sentence_creation_and_missing_skill(self):
+        self.ask("Учебное предложение: Мама мыла раму.")
+        self.assertIn("изученный пример",self.ask("Создай предложение из изученного слова"))
+        self.ask("Учебное предложение: Папа мыл посуду.")
+        for question in ("Создай предложение из изученных слов","Напиши новое предложение из выученных слов","Сделай мне предложение"):
+            self.assertIn("Новое учебное предложение",self.ask(question))
+        self.assertIn("предложение",self.ask("Создай приложение из изученных слов"))
+        self.assertIn("Какое приложение",self.ask("Создай приложение"))
+    def test_unknown_word_teacher_and_persistent_knowledge(self):
+        self.assertIn("Ответ: …",self.ask("Что такое зорб?"))
+        self.assertIn("учебный пример",self.ask("Ответ: Зорб — вымышленное устройство для опыта."))
+        self.assertIn("вымышленное устройство",self.ask("Зорб это что?"))
+        self.assertIn("Новое слово",self.ask("Составь предложение со словом лирана"))
+        self.assertIn("Изучил слово",self.ask("Новое слово: Лирана — название вымышленной книги"))
+        self.assertIn("вымышленной книги",self.ask("Что означает слово лирана?"))
+        self.assertGreater(Brain(self.data/"brain.npz").steps,0)
     def test_learn_and_create_new_sentence(self):
         self.assertIn("учебную структуру",self.ask("Учебное предложение: Мама мыла раму."))
         self.ask("Учебное предложение: Папа мыл посуду.")

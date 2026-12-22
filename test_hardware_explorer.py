@@ -52,6 +52,9 @@ class ExplorerTests(unittest.TestCase):
             self.assertEqual(explorer.pop(data),str(first))
             self.assertEqual(explorer.pop(data),str(second))
             self.assertIsNone(explorer.pop(data))
+            doc=root/"Учебный файл.docx";doc.write_bytes(b"fixture")
+            explorer.enqueue(data,doc)
+            self.assertEqual(explorer.pop(data),str(doc))
             with self.assertRaises(ValueError):explorer.enqueue(data,root/"missing")
     def test_registry_changes_only_own_exact_verb_mock(self):
         class FakeKey:
@@ -80,10 +83,13 @@ class ExplorerTests(unittest.TestCase):
             explorer.install()
             self.assertTrue(explorer.installed())
             self.assertEqual(registry[explorer.KEY][""],"Изучить с MyAI")
+            self.assertEqual(registry[explorer.FILE_KEY][""],"Изучить с MyAI")
             self.assertTrue(explorer.remove())
             self.assertFalse(explorer.installed())
-            registry[explorer.KEY]={"MyAIOwner":"someone else"}
+            registry[explorer.FILE_KEY]={"MyAIOwner":"someone else"}
             with self.assertRaises(OSError):explorer.install()
+            self.assertNotIn(explorer.KEY,registry)
+            self.assertEqual(registry[explorer.FILE_KEY]["MyAIOwner"],"someone else")
 
 class WindowsStudyTests(unittest.TestCase):
     def test_whitelisted_metadata_never_visits_unlisted_files(self):

@@ -55,6 +55,61 @@ def split_sentences(body):
         if 10<=len(line)<=800 and len(terms(line))>=2:
             yield line
 
+def definition_sentence(question,line):
+    """Conservative concise definition composed from literal subject + predicate.
+    Do not turn a location, uncertain statement or unrelated name into a definition.
+    """
+    from understanding import analyze
+    a=analyze(question)
+    if a.intent!="definition" or not a.subject or a.negative:return None
+    words=list(re.finditer(r"[а-яёa-z0-9]+",line,re.I))
+    n=len(a.subject)
+    if len(words)<=n or tuple(normalize(" ".join(w[0] for w in words[:n])).split())!=a.subject:return None
+    if line[:words[0].start()].strip(' «"'):return None
+    subject=line[words[0].start():words[n-1].end()]
+    tail=line[words[n-1].end():].strip()
+    if re.match(r"^(?:[—–-]\s*|это\s+|явля(?:ется|ются)\s+)",tail,re.I):
+        match=re.match(r"^(?:([—–-])\s*(?:это\s+)?|(это)\s+|(явля(?:ется|ются))\s+)(.+)$",tail,re.I)
+        if not match:return None
+        pred=match[4]
+        connector=match[3] or "—"
+    else:
+        return None
+    pred=pred.strip().rstrip(".")
+    # Keep meaning-changing qualifications. Trim a following noun apposition,
+    # e.g. "столица России, город федерального значения", not "объект, который …".
+    if re.search(r"\b(?:не|возможно|вероятно|предположительно|может|если)\b",pred,re.I):return None
+    if "," in pred:
+        first,rest=pred.split(",",1)
+        if re.match(r"\s*(?:город|центр|страна|регион|столица|населенный пункт|населённый пункт|организация|учреждение|устройство|система|процесс|вещество|элемент|программа)\b",rest,re.I):
+            pred=first.strip()
+    if not pred or len(pred)>240 or len(pred.split())>32:return None
+    return f"{subject} {connector} {pred}."
+
+def concise_definition(question, formatted_answer):
+    if not formatted_answer.startswith("В изученных материалах:"):return None
+    content=formatted_answer.split("Источники:",1)[0].split(":",1)[1]
+    content=re.sub(r"\[\d+\]","",content)
+    for line in split_sentences(content):
+        concise=definition_sentence(question,line)
+        if concise:return "По изученному материалу: "+concise
+    return None
+
+def compact_grounded_answer(question,answer):
+    """Show the supported reply, keeping the full evidence for an explicit request."""
+    prefix=next((x for x in ("В изученных материалах:","По найденным материалам:") if answer.startswith(x)),None)
+    if not prefix or "\n\nИсточники:" not in answer:return None
+    content=answer.split("\n\nИсточники:",1)[0][len(prefix):]
+    content=re.sub(r"\[\d+\]","",content)
+    content=re.sub(r"\s+"," ",content).strip()
+    if not content:return None
+    if prefix=="В изученных материалах:":
+        concise=concise_definition(question,answer)
+        if concise:return concise
+        return "По изученным материалам: "+content
+    # Public retrieval remains attributed and explicitly unverified.
+    return "По найденным материалам: "+content+"\nСведения не проверены независимо."
+
 def compose(question, records, ranker=None, limit=3):
     """records = (source, title, body). Rank relevant sentences + adjacent
     sentences, remove near duplicates, retain source references. No new facts."""
@@ -79,7 +134,7 @@ def compose(question, records, ranker=None, limit=3):
             coverage=max(own, .65*own+.35*context, .55*contextual+.45*own)
             if procedural and focus and overlap(focus,s)<.6:continue
             if coverage>=(.70 if len(q)==1 else .58) and (own>0 or contextual>=.95):
-                score=coverage+.07*own+.04*contextual
+                score=coverage+.07*own+.04*contextual+(.6 if intent=="definition" and definition_sentence(question,s) else 0)
                 pool.append((score,source,s))
         if len(pool)>160:
             pool=sorted(pool,reverse=True)[:80]

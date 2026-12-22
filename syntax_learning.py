@@ -63,17 +63,38 @@ def sample(c,word=None):
     return list(dict.fromkeys(new))
 
 def handle(c,q,data=None,previous=""):
+    definition=re.fullmatch(r"\s*(?:новое слово|учи слово|запомни слово)\s*[: ]\s*([а-яёa-z][а-яёa-z0-9-]{1,39})\s*[—–:=]\s*(.{2,800})",q,re.I|re.S)
+    if definition:
+        from privacy import sensitive
+        from knowledge import approve
+        word,meaning=definition.groups()
+        if sensitive(q):return "Не сохраняю учебный пример, похожий на личные данные или секрет.",False
+        approve(c,"Что такое "+word+"?",word.capitalize()+" — "+meaning.strip().rstrip(".")+".")
+        return "Изучил слово «"+word+"». Покажи ещё пример его употребления: «Учебное предложение: …».",True
     m=re.fullmatch(r"\s*(?:учебное предложение|научись предложению|запомни предложение)\s*:\s*(.+)",q,re.I|re.S)
     if m:
         from privacy import sensitive
         if sensitive(m[1]):return "Не буду сохранять учебное предложение с возможными личными данными.",False
         if not teach(c,m[1]):return "Пока учусь на простых предложениях из трёх слов: кто, что сделал и с каким предметом. Например, «Мама мыла раму».",False
         return "Сохранил учебную структуру и слова. Попробуй «Составь новое предложение».",True
-    m=re.fullmatch(r"\s*(?:составь|придумай|построй)\s+(?:новое\s+)?предложение(?:\s+(?:со словом|из слов)\s+([а-яё]+))?\s*[.!?]?",q,re.I)
+    key=normalize(q)
+    if re.fullmatch(r"(?:создай|составь|напиши|придумай|сделай|построй) (?:мне )?(?:новое )?приложение (?:из|или|с) (?:изученн\w*|выученн\w*|знаком\w*) слов\w*",key):
+        return "Ты имеешь в виду составить предложение из изученных слов или создать компьютерное приложение? Уточни, пожалуйста.",False
+    m=re.fullmatch(r"(?:составь|придумай|построй|создай|напиши|сделай) (?:мне )?(?:новое )?предложение(?: (?:со словом|из слов) ([а-я]+)| из (?:изученных|выученных|знакомых|своих|известных|изученного|выученного) (?:слов|слова)| из (?:тех|изученных) слов которые (?:ты )?знаешь)?",key)
     if not m:return None,False
     word=m[1].casefold() if m[1] else None
     candidates=sample(c,word)
-    if not candidates:return "Мне пока не хватает совместимых примеров. Дай ещё одно учебное предложение с другим предметом, например «Учебное предложение: Папа мыл посуду».",False
+    if not candidates:
+        rows=c.execute("SELECT DISTINCT subject,verb,object FROM syntax_examples ORDER BY rowid DESC LIMIT 300").fetchall()
+        compatible=[r for r in rows if not word or word in r]
+        if compatible:
+            from phrasing import choose
+            examples=[sub.capitalize()+" "+verb+" "+obj+"." for sub,verb,obj in compatible[:12]]
+            known=choose(c,q,examples,data=data,previous=previous)
+            return "Пока могу повторить изученный пример: "+known+" Дай другой пример, и я попробую составить новый вариант.",False
+        if word:
+            return "Пока не умею употреблять слово «"+word+"» в предложении. Покажи, что оно означает и как используется: «Новое слово: "+word+" — значение» и «Учебное предложение: …».",False
+        return "Мне пока не хватает совместимых примеров. Дай ещё одно учебное предложение с другим предметом, например «Учебное предложение: Папа мыл посуду».",False
     # Prefer structurally grounded compositions; model chooses expression among
     # comparable candidates using its actual learned vocabulary and weights.
     best=[text for text,same in candidates if same] or [text for text,_ in candidates]

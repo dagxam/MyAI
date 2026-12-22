@@ -85,7 +85,8 @@ class StudyTests(unittest.TestCase):
             self.assertIn("полных материалов — 1",desktop.answer("Обучись в сети: теплотрасса",online=True))
             ans=desktop.answer("Что такое теплотрасса?",online=False)
             self.assertIn("тепловой",ans)
-            self.assertIn("https://example.org/a",ans)
+            self.assertNotIn("https://example.org/a",ans)
+            self.assertIn("https://example.org/a",desktop.answer("Покажи источники"))
             fetch.assert_called_once()
         with desktop.db() as c:self.assertEqual(len(training_texts(c)),1)
     def test_dialogue_and_context(self):

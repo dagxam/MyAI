@@ -39,6 +39,16 @@ class LocalStudyTests(unittest.TestCase):
                     self.assertEqual(local_study.training_texts(c),[])
                     self.assertTrue(book.exists())
 
+    def test_batched_study_continues_without_manual_splitting(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);data=root/"data";data.mkdir();books=root/"books";books.mkdir()
+            for n in range(5):
+                (books/f"book{n}.txt").write_text("Учебный текст номер "+str(n),encoding="utf-8")
+            with patch.object(desktop,"DATA",data),patch.object(local_study,"MAX_FILES",2):
+                with desktop.db() as c:
+                    self.assertEqual(local_study.collect_batches(c,[books],desktop.extract)[:4],(5,0,0,0))
+                    self.assertEqual(c.execute("SELECT count(*) FROM local_lessons").fetchone()[0],5)
+                    self.assertEqual(local_study.collect_batches(c,[books],desktop.extract)[:4],(0,5,0,0))
     def test_study_calls_real_training_entry_point(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             root=Path(tmp)
