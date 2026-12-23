@@ -21,7 +21,7 @@ STARTER = [
     ("где хранятся знания", "Знания хранятся в локальной базе данных."),
     ("ты знаешь всё", "Нет. Я могу ошибаться и не знать ответа."),
     ("спасибо", "Пожалуйста!"),
-    ("привет как ты", "Привет! Я на связи и готов учиться. Как ты?"),
+    ("как поживаешь", "Я готов учиться и работать."),
     ("добрый вечер как твои дела", "Добрый вечер! Готов продолжать наши задачи."),
     ("как твое имя", "Меня зовут MyAI, если ты ещё не выбрал другое имя."),
     ("кто ты", "Я локальный искусственный помощник, а не человек."),
@@ -176,7 +176,7 @@ class TinyLanguage:
 
 def train_models(data, docs, corrections, report=lambda s:None,cancel=lambda:False):
     pairs=list(STARTER)+[(q,a) for q,a in corrections if q and a]
-    corpus=[]
+    corpus=["вопрос: "+q+" ответ: "+a for q,a in pairs[:900]]
     for body in docs:
         for chunk in passages(body):
             words=tokens(chunk)
@@ -187,7 +187,6 @@ def train_models(data, docs, corrections, report=lambda s:None,cancel=lambda:Fal
                 corpus.append(chunk)
             if len(pairs)>=900: break
         if len(pairs)>=900: break
-    corpus.extend("вопрос: "+q+"\nответ: "+a for q,a in pairs[:900])
     ranker=NeuralRanker(Path(data)/"ranker.npz")
     lm=TinyLanguage(Path(data)/"language.npz")
     from compute_runtime import profile

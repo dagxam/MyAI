@@ -34,6 +34,7 @@ def setup(c):
     c.execute("""CREATE TABLE IF NOT EXISTS local_lessons (
         path TEXT PRIMARY KEY, body TEXT NOT NULL, updated INTEGER NOT NULL
     )""")
+    c.execute("CREATE TABLE IF NOT EXISTS local_lesson_skips(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS local_lesson_index(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)")
 
 def blocked(path):
@@ -114,13 +115,24 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False, proces
                 unchanged+=1
                 processed.add(key)
                 continue
+            # Persist only the signature for permanently skipped material.
+            # Otherwise 500 oversized files at the start starve the next file.
+            if c.execute("SELECT mtime,size FROM local_lesson_skips WHERE path=?",(str(p),)).fetchone()==signature:
+                skipped+=1
+                processed.add(key)
+                continue
+            def skip_signature():
+                c.execute("INSERT OR REPLACE INTO local_lesson_skips VALUES (?,?,?)",(str(p),*signature))
+                c.commit()
             attempted+=1
             processed.add(key)
             if stat.st_size > MAX_BYTES:
+                skip_signature()
                 skipped+=1
                 continue
             old=c.execute("SELECT body FROM local_lessons WHERE path=?",(str(p),)).fetchone()
             text=extract(p)
+            if cancel():break
             if not text or not text.strip():
                 if p.suffix.lower() in IMAGE_EXT:report("Текст не распознан: "+p.name+" (проверь качество изображения и установленные языки OCR).")
                 skipped+=1
@@ -129,10 +141,11 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False, proces
             # not a comprehensive personal-data detector; GUI warns accordingly.
             from config_learning import safe as safe_material
             if not safe_material(text):
+                skip_signature()
                 skipped+=1
                 continue
             if len(text)>MAX_TEXT:
-                # A single oversized document needs a separate segmented importer.
+                skip_signature()
                 skipped+=1
                 report("Документ превышает безопасный предел: "+p.name)
                 continue
@@ -142,6 +155,7 @@ def collect(c, paths, extract, report=lambda s:None, cancel=lambda:False, proces
                 limited=True
                 break
             total+=len(text)
+            c.execute("DELETE FROM local_lesson_skips WHERE path=?",(str(p),))
             c.execute("INSERT OR REPLACE INTO local_lesson_index VALUES (?,?,?)",(str(p),*signature))
             from reading_memory import record as record_read
             record_read(c,str(p),text)
@@ -180,10 +194,11 @@ def collect_batches(c,paths,extract,report=lambda s:None,cancel=lambda:False,max
 def training_texts(c,phase=0):
     """Sample across long books, within the portable models' corpus budget."""
     setup(c)
-    rows=c.execute("SELECT path, body FROM local_lessons ORDER BY updated DESC LIMIT 100").fetchall()
-    if not rows:
-        return []
-    budget=max(1000,TRAIN_CHARS//len(rows))
+    count=c.execute("SELECT count(*) FROM local_lessons").fetchone()[0]
+    if not count:return []
+    offset=(phase % ((count+99)//100))*100
+    rows=c.execute("SELECT path,body FROM local_lessons ORDER BY updated DESC,path LIMIT 100 OFFSET ?",(offset,))
+    budget=max(1000,TRAIN_CHARS//min(100,count-offset))
     from rehearsal import sample_text
     result=[]
     for path,body in rows:

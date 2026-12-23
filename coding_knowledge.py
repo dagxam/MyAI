@@ -96,6 +96,9 @@ def goal_value(q,prop):
 
 def generate(c,q,report=lambda s:None,cancelled=lambda:False):
     from code_practice import practice, preferred, feedback, render, clear_pending, rejected_values
+    if normalize(q) in {"покажи проверенный код","покажи проверенный пример html"}:
+        from code_practice import verified
+        return verified(c)
     evaluation=feedback(c,q)
     if evaluation is not None:return evaluation
     prop=requested(q)

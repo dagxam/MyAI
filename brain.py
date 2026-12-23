@@ -22,7 +22,7 @@ def samples(documents, pairs):
     sequences = []
     for q, a in pairs:
         if q.strip() and a.strip():
-            sequences.append([BOS]+encode(q)[-CONTEXT//2:]+[ANSWER]+encode(a)+[EOS])
+            sequences.append([BOS]+encode(q)[-(CONTEXT//2-1):]+[ANSWER]+encode(a)+[EOS])
     for body in documents:
         if body.strip():
             sequences.append([BOS]+encode(body)+[EOS])
@@ -107,6 +107,9 @@ class Brain:
         if not sequences or cancel():return None
         # CPU and GPU both use identical portable checkpoints. Sample both
         # instruction examples and document chunks, including older material.
+        # Teacher pairs precede documents. Reserve one row for systematic
+        # replay so even a short new lesson is seen among hundreds of texts.
+        n_pairs=sum(ANSWER in seq[:CONTEXT] for seq in sequences)
         p={k:xp.asarray(v).copy() for k,v in self.params.items()}
         completed=0
         loss=None
@@ -114,13 +117,17 @@ class Brain:
             if cancel():break
             x=np.full((batch,CONTEXT),PAD,np.int32);y=x.copy()
             for row in range(batch):
-                seq=sequences[int(self.rng.integers(len(sequences)))]
+                index=step%n_pairs if row==0 and n_pairs else int(self.rng.integers(len(sequences)))
+                seq=sequences[index]
                 # Include the beginning, in particular the question/answer
                 # separator, as well as a random window in long documents.
-                start=0 if step%2==0 else int(self.rng.integers(max(1,len(seq)-CONTEXT)))
+                start=0 if step%2==0 or row==0 else int(self.rng.integers(max(1,len(seq)-CONTEXT)))
                 segment=seq[start:start+CONTEXT+1]
                 n=len(segment)-1
                 x[row,:n]=segment[:-1];y[row,:n]=segment[1:]
+                # For instruction examples predict the answer, not the prompt.
+                if index<n_pairs and ANSWER in segment:
+                    y[row,:segment.index(ANSWER)]=PAD
             loss,g=self.gradients(xp.asarray(x),xp.asarray(y),p,xp)
             if not math.isfinite(loss):raise ValueError("Нестабильное обучение; прежние веса сохранены")
             norm=float(xp.sqrt(sum((a*a).sum() for a in g.values())))
@@ -184,7 +191,7 @@ class Brain:
 
     def generate(self,prompt,length=160,cancel=lambda:False):
         if not self.steps:return "Сначала обучи нейронное ядро."
-        context=[BOS]+encode(prompt)[-CONTEXT+2:]+[ANSWER]
+        context=[BOS]+encode(prompt)[-(CONTEXT//2-1):]+[ANSWER]
         generated=[]
         for _ in range(min(length,400)):
             if cancel():break

@@ -17,7 +17,7 @@ class Question:
 # Only introductory phrases that do not alter the request are removed.
 INTRO=r"^(?:(?:пожалуйста|скажи(?: мне)?|подскажи(?: мне)?|объясни(?: мне)?|расскажи(?: мне)?|ответь(?: мне)?|можешь сказать|не мог бы сказать)\s+)+"
 PATTERNS=(
-    ("definition",r"^(?:что такое|что значит|что означает|что представляет собой|дай определение(?: слову)?|обозначение термина)\s+"),
+    ("definition",r"^(?:что такое|что значит|что означает|что за слово|что за термин|что это за|что представляет собой|дай определение(?: слову)?|обозначение термина)\s+"),
     ("location",r"^(?:где находится|где расположен[аоы]?|где|в каком месте)\s+"),
     ("cause",r"^(?:почему|по какой причине|из за чего|в чем причина)\s+"),
     ("time",r"^(?:когда|в какое время|в каком году|в каком месяце)\s+"),
@@ -42,7 +42,7 @@ def analyze(text):
     intent="topic"
     # Natural Russian definition questions can place the topic first:
     # "Москва это что?", "SSD — что это?". Keep the original subject.
-    postfix=re.fullmatch(r"(.+?) (?:это что|что это|что такое)",key)
+    postfix=re.fullmatch(r"(.+?) (?:это что|что это|что такое|это что такое|что значит)",key)
     if postfix and 1<=len(postfix[1].split())<=6:
         key="что такое "+postfix[1]
     for label,pat in PATTERNS:
@@ -52,7 +52,7 @@ def analyze(text):
             # Keep qualifiers such as a year, date or price of a specific item.
             key=key[m.end():];break
     words=tuple(w for w in key.split() if w not in FILLER)
-    if intent=="definition" and len(words)==2 and words[0] in {"слово","словом"}:
+    if intent=="definition" and len(words)==2 and words[0] in {"слово","словом","термин","понятие"}:
         words=words[1:]
     if intent=="procedure":
         words=tuple(ACTIONS.get(w,w) for w in words)
@@ -115,6 +115,8 @@ def context_question(current, previous):
 def supports(intent,sentence):
     text=sentence.lower().replace("ё","е")
     rules={
+        "location":r"\b(?:наход\w*|располож\w*|размещ\w*|леж\w*|располага\w*|хран\w*|раст\w*|обита\w*|жив\w*|стоит|около|рядом|возле|внутри)\b",
+        "purpose":r"\b(?:для|чтобы|назначени\w*|предназнач\w*|служ\w*|нуж\w*|использ\w*|применя\w*)\b",
         "cause":r"\b(?:потому\s+что|из-за|из за|причин\w*|вызыва\w*|обусловл\w*|вследствие|привод\w*\s+к|зависит\s+от|связано\s+с)\b",
         "price":r"(?:(?:\d|бесплатно).{0,30}(?:руб\w*|цен\w*|₽|€|\$|доллар\w*|евро)|(?:стоит|стоимость|цена)\W.{0,30}\d|\bбесплатно\b)",
         "quantity":r"\d|\b(?:один|одна|два|две|три|четыре|пять|несколько|десят\w*|сот\w*|тысяч\w*)\b",

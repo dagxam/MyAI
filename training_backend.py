@@ -44,6 +44,7 @@ def _train(root,data,corpus,report,cancel,kind):
     py,worker=worker_paths(root)
     if os.name=="nt" and py.is_file() and worker.is_file() and not cancel() and (not config.cuda_checked or config.prefer_gpu_training):
         try:
+            previous_steps=model_class(path).steps
             with tempfile.TemporaryDirectory(prefix="myai-training-",dir=data) as tmp:
                 temp=Path(tmp); source=temp/"corpus.txt"; flag=temp/"cancel"
                 source.write_text(corpus,encoding="utf-8")
@@ -52,7 +53,9 @@ def _train(root,data,corpus,report,cancel,kind):
                 _monitor(p,flag,report,cancel)
                 if cancel():return model_class(path)
                 if p.returncode==0:
-                    return model_class(path)
+                    trained=model_class(path)
+                    if trained.steps>previous_steps:return trained
+                    report("CUDA не записала новые веса.")
                 report("CUDA недоступна — продолжаю на CPU.")
         except OSError:
             report("CUDA недоступна — продолжаю на CPU.")

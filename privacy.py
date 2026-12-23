@@ -32,6 +32,7 @@ def delete_history(c,ids=None):
     setup_experience(c)
     if ids is None:
         erase(c)
+        c.execute("DELETE FROM profile_memory WHERE subject LIKE 'learning.pending_%'")
         count=c.execute("SELECT count(*) FROM history").fetchone()[0]
         for table in ("history","dialogue_meta","answer_evidence","mind_reviews","online_cache"):
             c.execute("DELETE FROM "+table)
@@ -93,6 +94,7 @@ def purge_external(c):
     setup_local(c)
     c.execute("DELETE FROM local_lessons")
     c.execute("DELETE FROM local_lesson_index")
+    c.execute("DELETE FROM local_lesson_skips")
     from reading_memory import erase_sources
     erase_sources(c,paths)
     # Drafts may quote a deleted source. Confirmed facts/history are separate.

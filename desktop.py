@@ -204,10 +204,12 @@ def train(report, cancelled=lambda:False, only_changed=False, rehearsal=False):
         sync_code(c)
         corrections=training_pairs(c)
     import hashlib,json
-    revision=hashlib.sha256(json.dumps([ordinary_docs,corrections],ensure_ascii=False).encode('utf-8')).hexdigest()
+    revision=hashlib.sha256(json.dumps([STARTER,ordinary_docs,corrections],ensure_ascii=False).encode('utf-8')).hexdigest()
     marker=DATA/'training_revision.txt'
     if only_changed and not rehearsal and marker.is_file() and (DATA/'words.npz').is_file() and (DATA/'brain.npz').is_file() and marker.read_text(encoding='utf-8')==revision:
         return 'Новых учебных данных нет. Память актуальна.'+(('\n\n'+development.split('\n\n',1)[1]) if '\n\nЯ нашёл' in development else '')
+    from reflection import clean_arithmetic
+    docs=[clean_arithmetic(d) for d in docs]
     status=train_models(DATA,docs,corrections,report,cancelled)
     if cancelled():return 'Обучение остановлено. Выполненные шаги сохранены.'
     corpus="\n".join("вопрос: "+q+" ответ: "+a for q,a in corrections+STARTER)+"\n"+"\n".join(docs)
@@ -299,6 +301,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             prior=recent_questions(c,exclude=ident,limit=1)
             previous=prior[0][1] if prior else ""
     learned=0
+    retry_questions=[]
     report('Анализирую запрос и проверяю контекст разговора…')
     try:
         explicit_query=query_from(q)
@@ -393,7 +396,13 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             return (result,"",[]) if details else result
         with db() as c:
             from privacy import sensitive
-            context=plan(c,ident,q,explicit_query)
+            from conversation import greeting_parts,identity_name
+            from understanding import analyze
+            hello,remainder=greeting_parts(normalize(q),identity_name(c))
+            # Only strip a greeting for a factual question. Never execute a
+            # command or broaden a permission based on the stripped text.
+            factual=hello and analyze(remainder).intent in {"definition","location","price","purpose","cause"}
+            context=plan(c,ident,remainder if factual else q,explicit_query)
             contextual_turn=context.kind in {"followup","switch","detail"}
             actual=context.effective if (contextual_turn or (context.kind=="new" and explicit_query is None)) and context.effective else q
             if contextual_turn:
@@ -403,7 +412,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             # Identity and memory commands always use the message as written.
             from curiosity import interact as curiosity_interact
             from photo_memory import interact as photo_interact
-            result=photo_interact(c,q) or identity(c,q,previous,DATA) or curiosity_interact(c,q,exclude=ident) or memory_command(c,q,exclude=ident)
+            result=photo_interact(c,q) or identity(c,q,previous,DATA) or curiosity_interact(c,q,exclude=ident,previous=previous,on_learn=retry_questions.append) or memory_command(c,q,exclude=ident)
             if result is None and (normalize(q) in {"покажи источники","источники","покажи источник","откуда ты это знаешь","откуда такое знание"} or context.kind=="detail"):
                 prior=previous_answer(c,ident)
                 evidence=c.execute("SELECT detail FROM answer_evidence WHERE history_id=?",(prior[0],)).fetchone() if prior else None
@@ -450,11 +459,24 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                 computed=verify_arithmetic(c,q)
                 if computed is not None:result=computed;origin="logic";candidate=computed
             if result is None and explicit_query is None:
+                from tutor import conflict
+                dispute=conflict(c,actual)
+                if dispute:
+                    result=dispute
+                    origin="unresolved" if dispute.startswith("Прежнее определение отклонено") else "logic"
+            if result is None and explicit_query is None:
                 confirmed=best_confirmed(c,actual)
+                if not confirmed:
+                    from tutor import purpose
+                    projection=purpose(c,actual)
+                    if projection:
+                        result,evidence=projection
+                        c.execute("INSERT OR REPLACE INTO answer_evidence VALUES (?,?)",(ident,evidence))
+                        origin="local";candidate=result
                 if confirmed:
                     result=confirmed;candidate=confirmed;origin="local"
                 else:
-                    conversation=conversational_reply(c,q,DATA,previous)
+                    conversation=conversational_reply(c,q,DATA,previous) if result is None else None
                     if conversation:
                         result=conversation;origin="conversation"
                     if result is None:
@@ -524,7 +546,9 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                     if past:result+="\n\n"+past
             if result and origin=="logic" and ("противоречие" in result.lower() or "противоречивые" in result.lower()):
                 from reflection import ask_conflict
-                clarification=ask_conflict(c,actual)
+                parsed=analyze(actual)
+                scope="Что такое "+" ".join(parsed.subject) if parsed.intent=="definition" else actual
+                clarification=ask_conflict(c,scope)
                 if clarification:result+="\n\n"+clarification;candidate="";origin="unresolved"
             if result.startswith('Не нашёл достаточно'):
                 from learning_loop import next_step
@@ -532,6 +556,7 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
             if (origin in ("unresolved","web_failed") or (origin=="logic" and result.startswith(("Пока не могу подтвердить","Не хватает сведений","Вывод заблокирован")))) and "Ответ: " not in result:
                 from reflection import ask_gap
                 result+=ask_gap(c,actual)
+            if retry_questions:learned=1
             if result.startswith("Спасибо, я сохранил") and "учебный пример" in result and q.strip().lower().startswith(("ответ","место:","предмет:","описание фото:")):
                 learned=1
             style=c.execute("SELECT value FROM profile_memory WHERE subject='speech.style'").fetchone()
@@ -542,15 +567,32 @@ def answer(q, previous="", online=False, details=False, report=lambda s:None, ca
                     c.execute("INSERT OR REPLACE INTO answer_evidence VALUES (?,?)",(ident,result))
                     # The verified candidate remains complete for explicit confirmation.
                     result=shortened
+            if origin=="logic" and context.kind!="detail" and ("Основание:" in result or "Расчёт:" in result):
+                c.execute("INSERT OR REPLACE INTO answer_evidence VALUES (?,?)",(ident,result))
+                if (not style or style[0]!="подробно") and result.startswith("Сведения в памяти:"):
+                    result=result.split("\n\nОснование:",1)[0]
+            if origin=="local" and "\nИсточник:" in result and context.kind!="detail" and (not style or style[0]!="подробно"):
+                from tutor import concise
+                c.execute("INSERT OR REPLACE INTO answer_evidence VALUES (?,?)",(ident,result))
+                result=concise(result)
             finish_question(c,ident,result,origin)
             remember(c,ident,context,origin,public_search)
-        if learned and not cancelled():
-            report('Сохранил новые учебные материалы. Обновляю модели…')
+        if learned:
             try:
-                train(report,cancelled,only_changed=True)
-                result+=('\n\nТвой учебный ответ обработан локальными моделями.' if q.strip().lower().startswith('ответ:') else '\n\nНовые материалы сохранены для дальнейшего обучения. Они не считаются подтверждёнными фактами.')
+                if not cancelled():
+                    report("Обновляю модели на новых примерах…")
+                    train(report,cancelled,only_changed=True)
+                if cancelled():
+                    result+="\nОбучение остановлено."
+                elif retry_questions:
+                    from tutor import retry
+                    with db() as c:
+                        result+="\nПроверяю снова. "+retry(c,retry_questions[0],ident)
+                elif origin=="web":
+                    result+="\nМатериал сохранён для обучения. Сведения требуют проверки."
             except Exception as exc:
-                result+='\n\nМатериалы сохранены; тренировка не завершена: '+str(exc)
+                result+="\nМатериалы сохранены, тренировку завершить не удалось. "+str(exc)
+            with db() as c:finish_question(c,ident,result,origin)
         return (result,candidate,sources) if details else result
     except Exception as exc:
         with db() as c:
@@ -733,8 +775,9 @@ def _main(initial_folder=None):
                     if match:
                         value=int(match.group(1))
                         if training_job:
-                            start=0 if 'ранжирование' in payload else (66.6667 if 'Словесная' in payload else 33.3333)
-                            progress.set(min(100,start+value/3))
+                            # Four trainable stages, in the same order as train().
+                            stage=3 if "Нейронное ядро" in payload else 2 if "Словесная" in payload else 0 if "ранжирование" in payload else 1
+                            progress.set(min(100,stage*25+value/4))
                 else:
                     value,done,error=payload
                     busy=False
@@ -885,17 +928,18 @@ def _main(initial_folder=None):
             messagebox.showinfo("Изучить с MyAI","Этот формат ещё не поддерживается. Исходный файл не изменён.",parent=root)
             if hidden and pet is not None:hide_chat()
         else:start_study((path,),keep_pet=hidden)
-    def paste_for_study():
+    def paste_for_study(text=None):
         if busy:return
-        try:text=root.clipboard_get()
-        except tk.TclError:
-            messagebox.showinfo("Буфер обмена","В буфере обмена нет текста.",parent=root);return
+        if text is None:
+            try:text=root.clipboard_get()
+            except tk.TclError:
+                messagebox.showinfo("Буфер обмена","В буфере обмена нет текста.",parent=root);return
         from clipboard_learning import validate,save
         try:text=validate(text)
         except ValueError as exc:messagebox.showinfo("Обучение",str(exc),parent=root);return
         hidden=root.state()=="withdrawn";open_chat()
         preview=text[:350]+("…" if len(text)>350 else "")
-        if not messagebox.askyesno("Вставить и изучить",f"Изучить скопированный текст ({len(text)} символов)?\n\n{preview}\n\nСохраняется локально. Не вставляй пароли или личные данные.",parent=root):return
+        if not messagebox.askyesno("Вставить и изучить",f"Изучить этот текст ({len(text)} символов)?\n\n{preview}\n\nСохраняется локально. Не вставляй пароли или личные данные.",parent=root):return
         if hidden and pet is not None:hide_chat()
         def work():
             with db() as c:source,added=save(c,text)
@@ -912,13 +956,15 @@ def _main(initial_folder=None):
             status.set("Сначала закончу текущую задачу.")
             return "refuse_drop"
         from material_drop import parse
-        try:kind,value=parse(event.data,root.tk.splitlist)
+        try:kind,value=parse(event.data,root.tk.splitlist,plain_text=event.type==DND_TEXT)
         except (ValueError,OSError,tk.TclError) as exc:
             root.after(0,lambda msg=str(exc):messagebox.showinfo("Учебный материал",msg,parent=root))
             return "refuse_drop"
         hidden=root.state()=="withdrawn"
         def begin():
             if busy:return
+            if kind=="text":
+                paste_for_study(value);return
             open_chat()
             if kind=="paths":
                 start_study(value,keep_pet=hidden)
@@ -1353,7 +1399,8 @@ def _main(initial_folder=None):
                 resolved=effective_latest(c,last_question)
                 approve(c,resolved,last_candidate,last_sources)
                 journal(c,'Подтверждение знания','done',resolved)
-            log('Знание сохранено. Нажми «Тренировать нейросеть», чтобы обучиться на нём.','status')
+            log("Знание сохранено. Обновляю модели.","status")
+            launch("Обучаю нейросети…",lambda:train(report,stop_scan.is_set,only_changed=True))
     approvebtn=ttk.Button(actions,text='Подтвердить знание',command=approve_answer)
     approvebtn.pack(side='left',padx=5)
     def experimental():
@@ -1668,7 +1715,7 @@ def _main(initial_folder=None):
                 widget.drop_target_register(DND_FILES,DND_TEXT)
                 widget.dnd_bind("<<Drop>>",dropped)
             except tk.TclError:pass
-    log('Перетащи книгу, документ или папку на робота или в чат, чтобы начать обучение.','status')
+    log('Перетащи текст, книгу, документ или папку на робота или в чат, чтобы начать обучение.','status')
     log('Напиши «Изучи книгу», «Изучи папку» или «Изучи https://…» при включённой сети. Самообучение изучает разрешённые папки.','status')
     log('Готов. Каждый вопрос сохраняется в памяти SSD или папки программы. Спроси «Что мы обсуждали?», «Что мы делали?» или «Что мы ремонтировали?». Для нового случая ремонта используй «Опыт ремонта». Напиши «Обучись в сети: PHP», чтобы изучить тему, или нажми «Проверить знания» для повторной проверки прежних вопросов.','status')
     try:
@@ -1748,6 +1795,11 @@ def self_test():
             from brain import Brain
             model=Brain(path/'brain.npz')
             assert model.train(['Учебный пример.'],[('Вопрос','Ответ')],steps=2) is not None
+            assert Brain(path/'brain.npz').steps==2
+            from conversation_bootstrap import initialize
+            from dialogue_model import intent
+            initialize(path)
+            assert intent("Зовут как тебя?",path)=="name"
             assert Brain(path/'brain.npz').steps==2
             assert query_from('поиск: тест')=='тест'
             assert compose('теплотрасса', [('test','','Теплотрасса в аварийном состоянии.')])

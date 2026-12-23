@@ -7,8 +7,9 @@ from pathlib import Path
 from neural_model import STARTER, NeuralRanker, TinyLanguage
 from word_model import WordLanguage
 from brain import Brain
+import dialogue_model
 
-MODEL_FILES=("ranker.npz","language.npz","words.npz","brain.npz")
+MODEL_FILES=("ranker.npz","language.npz","words.npz","brain.npz",dialogue_model.FILE)
 
 def needed(data):
     return any(not (Path(data)/p).is_file() for p in MODEL_FILES)
@@ -19,6 +20,7 @@ def initialize(data, report=lambda s:None, cancel=lambda:False):
     corpus="\n".join("вопрос: "+q+"\nответ: "+a for q,a in STARTER)
     trained=[]
     jobs=(
+        (dialogue_model.FILE,lambda p:dialogue_model.initialize(p,cancel)),
         ("ranker.npz",lambda p:NeuralRanker(p).train(STARTER,steps=40,report=report,cancel=cancel)),
         ("language.npz",lambda p:TinyLanguage(p).train(corpus,steps=50,report=report,cancel=cancel)),
         ("words.npz",lambda p:WordLanguage(p).train(corpus,steps=70,report=report,cancel=cancel)),

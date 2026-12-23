@@ -23,7 +23,7 @@ def calculate(q):
     except (ValueError,SyntaxError,ArithmeticError): return "Не удалось вычислить выражение. Проверь числа и операции."
 
 def respond(q,c,data,previous="",check_confirmed=True):
-    from neural_model import STARTER, passages, NeuralRanker
+    from neural_model import NeuralRanker
     key=normalize(q)
     c.execute("CREATE TABLE IF NOT EXISTS corrections (question TEXT PRIMARY KEY, answer TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT)")
@@ -36,12 +36,6 @@ def respond(q,c,data,previous="",check_confirmed=True):
     if key in {"что ты запомнил","что ты помнишь","что ты знаешь обо мне"}:
         rows=c.execute("SELECT value FROM facts ORDER BY rowid DESC LIMIT 20").fetchall()
         return "Сохранённые факты:\n"+"\n".join(x[0] for x in rows) if rows else "Пока нет явно сохранённых фактов."
-    if key in {"что умеешь ты","что ты умеешь","что ты можешь","твои возможности","что умеешь","что можешь"}:
-        return "Я MyAI. Могу искать сведения в изученных документах, считать арифметические выражения, сохранять факты и учиться на твоих исправлениях. Свободное рассуждение пока ограничено."
-    if key in {"как дела","как у тебя дела","как поживаешь"}: return "Работаю. Чем могу помочь?"
-    if key in {"здравствуй","здравствуйте","добрый день","доброе утро","добрый вечер","прив","превет"}: return "Привет! Чем могу помочь?"
-    for question,answer in STARTER:
-        if normalize(question)==key: return answer
     from calculation import reply as calculate_words
     result=calculate_words(q) or calculate(q)
     if result is not None: return result

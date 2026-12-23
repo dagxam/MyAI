@@ -47,6 +47,7 @@ PATTERNS=[
     ("part",r"^(.+?)\s+(не\s+)?(?:входит в состав|является частью)\s+(.+)$"),
     ("type",r"^(.+?)\s+(не\s+)?(?:является|относится к)\s+(.+)$"),
     ("location",r"^(.+?)\s+(не\s+)?(?:находится в(?:о)?|расположен(?:а|о)? в(?:о)?)\s+(.+)$"),
+    ("type",r"^([а-яёa-z][а-яёa-z0-9-]{1,39})\s+(?:[—–-]\s+(?:это\s+)?|это\s+)(не\s+)?(.+)$"),
     ("type",r"^(.+?)\s+[—–-]\s+это\s+(.+)$"),
 ]
 UNCERTAIN=re.compile(r"\b(?:возможно|вероятно|может быть|может|предположительно|не всегда|иногда|обычно|например|если|должен|должна)\b",re.I)
@@ -346,8 +347,14 @@ def sync(c):
     setup_study(c)
     for url,body in c.execute("SELECT url,substr(body,1,40000) FROM study_materials WHERE kind IN ('official','article') ORDER BY fetched_at DESC LIMIT 50"):
         sources.append((body,"Сетевой источник (не проверен): "+url,"document"))
+    from understanding import analyze
+    corrected=set()
     for table in ("corrections","approved_knowledge"):
-        sources.extend((answer,"Подтверждённое знание: "+question,"confirmed") for question,answer in c.execute("SELECT question,answer FROM "+table+" ORDER BY rowid DESC LIMIT 250"))
+        for question,answer in c.execute("SELECT question,answer FROM "+table+" ORDER BY rowid DESC LIMIT 250"):
+            identity=analyze(question)
+            if identity in corrected:continue
+            if table=="corrections":corrected.add(identity)
+            sources.append((answer,"Подтверждённое знание: "+question,"confirmed"))
     seen=set()
     for body,source,kind in sorted(sources,key=lambda item:item[2]!="confirmed"):
         for sentence in split_sentences(body):
@@ -416,8 +423,12 @@ def training_examples(c):
     Unsupported or unconfirmed derived conclusions never enter the weights as facts.
     """
     setup(c)
+    from reflection import decisions
+    from knowledge import rejected
+    choices=decisions(c)
     examples=[]
     for subject,relation,wording in c.execute("SELECT subject,relation,text FROM mind_claims WHERE kind='user' ORDER BY rowid DESC LIMIT 150"):
+        if rejected(wording,choices):continue
         examples.append(("Какое исходное сведение сообщил пользователь: "+wording,
                          "Пользователь сообщил: "+wording+". Это исходное утверждение."))
     for wording, in c.execute("SELECT text FROM mind_rules ORDER BY rowid DESC LIMIT 50"):

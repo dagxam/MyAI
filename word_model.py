@@ -54,8 +54,11 @@ class WordLanguage:
         return [index.get(w,1) for w in tokenize(text)]
     def train(self,corpus,steps=160,cancel=lambda:False,report=lambda s:None,xp=np):
         if cancel():return None
-        words=tokenize(corpus[:400000])
-        if len(words)<CONTEXT+1:return None
+        # Pad each lesson independently. A neighbouring book or question
+        # must not provide the context of the next answer's first word.
+        lines=[tokenize(line) for line in corpus[:400000].splitlines() if line.strip()]
+        words=[word for line in lines for word in line]
+        if not words or steps<=0:return None
         known=set(self.vocab)
         new=[w for w,_ in Counter(words).most_common() if w not in known][:CAPACITY-len(self.vocab)]
         if len(self.vocab)+len(new)>self.capacity:
@@ -63,14 +66,28 @@ class WordLanguage:
             report(f"Расширил словарь до {self.capacity-3} слов без потери старых весов.")
         self.vocab.extend(new)
         index={w:i for i,w in enumerate(self.vocab)}
-        ids=np.asarray([index.get(w,1) for w in words],dtype=np.int32)
+        stream=[];positions=[]
+        for line in lines:
+            if not line:continue
+            start=len(stream)
+            stream.extend([0]*CONTEXT+[index.get(w,1) for w in line]+[2])
+            positions.extend(range(start,start+len(line)+1))
+        ids=np.asarray(stream,dtype=np.int32)
+        positions=np.asarray(positions,dtype=np.int32)
         names=("e","w","b","o","c")
         e,w,b,o,c=[xp.asarray(getattr(self,k)).copy() for k in names]
         active=len(self.vocab)
+        # Keep padding inert. Only active columns need momentum buffers.
+        parameters=(e,w,b,o[:,:active],c[:active])
+        velocity=[xp.zeros_like(param) for param in parameters]
         loss=None
         for i in range(steps):
             if cancel():break
-            at=self.rng.integers(0,len(ids)-CONTEXT,size=32)
+            sampled=self.rng.integers(0,len(positions),size=32)
+            # Explicit lessons are placed first. Make a deterministic pass
+            # through their targets as well as rehearsing the entire corpus.
+            sampled[:8]=(8*i+np.arange(8))%len(positions)
+            at=positions[sampled]
             x=xp.asarray(ids[at[:,None]+np.arange(CONTEXT)])
             y=xp.asarray(ids[at+CONTEXT])
             z=e[x].reshape(len(x),-1)
@@ -86,9 +103,12 @@ class WordLanguage:
             de=(dh@w.T).reshape(len(x),CONTEXT,EMBED)
             grad_e=xp.zeros_like(e)
             xp.add.at(grad_e,x,de)
-            lr=.095
-            for param,grad in ((e,grad_e),(w,z.T@dh),(b,dh.sum(axis=0)),(o[:,:active],h.T@prob),(c[:active],prob.sum(axis=0))):
-                param-=lr*xp.clip(grad,-1,1)
+            grad_e[0]=0
+            gradients=(grad_e,z.T@dh,dh.sum(axis=0),h.T@prob,prob.sum(axis=0))
+            for param,speed,grad in zip(parameters,velocity,gradients):
+                speed*=.8
+                speed+=xp.clip(grad,-1,1)
+                param-=.065*speed
             self.steps+=1
             if (i+1)%10==0 or i+1==steps:
                 report(f"Словесная модель: {100*(i+1)//steps}%, loss {loss:.3f}")
@@ -99,6 +119,15 @@ class WordLanguage:
             for k,a in zip(names,vals):setattr(self,k,a)
             atomic_save(self.path,steps=self.steps,vocab=np.asarray(self.vocab),backend=self.backend,**dict(zip(names,vals)))
         return loss
+    def next_logits(self,prompt):
+        """Next-token logits for decoding inside a grounded vocabulary."""
+        if not self.steps:return {}
+        ctx=([0]*CONTEXT+self.ids(prompt))[-CONTEXT:]
+        x=self.e[np.asarray(ctx)].reshape(-1)
+        h=np.tanh(x@self.w+self.b)
+        logits=h@self.o[:,:len(self.vocab)]+self.c[:len(self.vocab)]
+        return dict(zip(self.vocab,logits.tolist()))
+
     def score(self,prompt,candidate):
         """Learned word-sequence preference; not a factuality estimate."""
         if not self.steps:return 0.0

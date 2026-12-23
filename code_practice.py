@@ -19,6 +19,8 @@ def setup(c):
     c.execute("""CREATE TABLE IF NOT EXISTS code_trials(
         id INTEGER PRIMARY KEY, created_at TEXT, property TEXT, value TEXT,
         outcome TEXT, detail TEXT, feedback TEXT DEFAULT '')""")
+    c.execute("""CREATE TABLE IF NOT EXISTS code_artifacts(
+        trial_id INTEGER PRIMARY KEY, target TEXT, html TEXT NOT NULL)""")
     c.execute("CREATE TABLE IF NOT EXISTS code_pending(slot INTEGER PRIMARY KEY CHECK(slot=1), trial_id INTEGER)")
 
 def clear_pending(c):
@@ -107,11 +109,13 @@ document.body.setAttribute('data-myai-test',pass?'passed':'failed');
         pass
     return "static", "Синтаксис проверен; браузерную проверку выполнить не удалось"
 
-def record(c, prop, value, outcome, detail):
+def record(c, prop, value, outcome, detail, target=None):
     setup(c)
     row=c.execute("INSERT INTO code_trials(created_at,property,value,outcome,detail) VALUES (?,?,?,?,?)",
               (now(),prop,value,outcome,detail))
     if outcome in {"browser","static"}:
+        html=render(prop,value,target)
+        c.execute("INSERT INTO code_artifacts VALUES (?,?,?)",(row.lastrowid,target,html))
         c.execute("INSERT OR REPLACE INTO code_pending VALUES(1,?)",(row.lastrowid,))
     else:clear_pending(c)
 
@@ -135,11 +139,26 @@ def practice(c, prop, value, alternatives=(), explicit=False, report=lambda s:No
             if explicit:opts["expected"]=value
             if target:opts["target"]=target
             outcome,detail=browser_check(prop,candidate,**opts)
-        record(c,prop,candidate,outcome,detail)
+        if cancelled():return None,"Проверка отменена.",rejected
+        record(c,prop,candidate,outcome,detail,target)
         if outcome != "failed":
             return candidate, detail, rejected
         rejected.append(candidate)
     return None,"Не удалось подтвердить результат. Подскажи правильное значение или дай рабочий пример.",rejected
+
+def verified(c):
+    """Only return the saved source of the actual successful probe."""
+    setup(c)
+    row=c.execute("""SELECT a.html,t.feedback FROM code_artifacts a
+        JOIN code_trials t ON t.id=a.trial_id
+        WHERE t.outcome='browser' AND t.feedback!='incorrect'
+        AND NOT EXISTS (SELECT 1 FROM code_trials newer WHERE newer.id>t.id
+            AND newer.property=t.property AND newer.value=t.value
+            AND (newer.feedback='incorrect' OR newer.outcome='failed'))
+        ORDER BY t.id DESC LIMIT 1""").fetchone()
+    if not row:return "Пока нет кода, подтверждённого локальным браузером."
+    return ("Браузер и пользователь подтвердили пример." if row[1]=="correct" else
+            "Браузер подтвердил свойство.")+"\n"+row[0]
 
 def preferred(c, prop, examples):
     setup(c)

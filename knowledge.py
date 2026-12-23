@@ -23,29 +23,52 @@ def approve(c, question, answer, sources=()):
     if not key or not answer.strip(): raise ValueError("Вопрос и ответ обязательны")
     c.execute("INSERT OR REPLACE INTO approved_knowledge VALUES (?,?,?,?)",(key,answer.strip(),json.dumps(list(sources),ensure_ascii=False),now()))
 
+def rejected(answer, choices):
+    """Keep the original record for audit and undo, never reuse a rejected claim."""
+    if not choices:return False
+    from mind import parse
+    claim=parse(answer.split(". Объяснение:",1)[0])
+    if not claim:return False
+    key=claim[0]
+    chosen=choices.get(key[:3])
+    return chosen is not None and chosen[0]!=key[3]
+
+
 def best_confirmed(c,question):
     setup(c)
-    key=normalize(question)
+    from reflection import decisions
+    choices=decisions(c)
     matches=[]
     for table in ("corrections","approved_knowledge"):
         cols="question,answer" if table=="corrections" else "question,answer,sources"
         for row in c.execute("SELECT "+cols+" FROM "+table+" ORDER BY rowid DESC LIMIT 2000"):
             old,answer=row[:2]
             score=equivalent(question,old)
-            if not score:continue
+            if not score or rejected(answer,choices):continue
             # Explicit correction takes precedence.
-            matches.append((score,table=="corrections",answer,json.loads(row[2]) if len(row)>2 else []))
+            matches.append((score,table=="corrections",answer,json.loads(row[2]) if len(row)>2 else [],old))
     if not matches:return None
-    _,correction,answer,sources=max(matches,key=lambda r:(r[0],r[1]))
+    # A corrected paraphrase should also supersede the original wording.
+    from understanding import analyze
+    same=analyze(question)
+    exact_fixes=[m for m in matches if m[1] and analyze(m[4])==same]
+    _,correction,answer,sources,_=exact_fixes[0] if exact_fixes else max(matches,key=lambda r:(r[0],r[1]))
     label="Исправление пользователя" if correction else "Знание подтверждено пользователем"
     return answer+"\nИсточник: "+label+("\n"+"\n".join(sources) if sources else "")
 
 def training_pairs(c):
     setup(c)
     # Corrections replace previously approved versions of the same question.
+    from reflection import decisions
+    from understanding import analyze
+    choices=decisions(c)
+    fixed=set()
     pairs={}
     for table in ("corrections","approved_knowledge"):
         for q,a in c.execute("SELECT question,answer FROM "+table+" ORDER BY rowid DESC LIMIT 250"):
+            identity=analyze(q)
+            if identity in fixed or rejected(a,choices):continue
+            if table=="corrections":fixed.add(identity)
             pairs.setdefault(normalize(q),(q,a))
     # Confirmed successful *reported* cases are examples of past experience,
     # not universal solutions. Failed cases remain searchable in the journal.
@@ -73,7 +96,17 @@ def training_pairs(c):
     from mind import training_examples
     for q,a in training_examples(c):
         pairs.setdefault(normalize(q),(q,a))
-    return list(pairs.values())
+    from reflection import arithmetic,clean_arithmetic
+    from calculation import value
+    import re
+    result=[]
+    for q,a in pairs.values():
+        expression=arithmetic(q)
+        if expression and re.fullmatch(r"[+-]?\d{1,15}(?:[.,]\d{1,8})?",a.strip().rstrip(".")):
+            if expression[3]!=value(a.strip().rstrip(".")):continue
+        cleaned=clean_arithmetic(a)
+        if cleaned.strip():result.append((q,cleaned))
+    return result
 
 def stats(c):
     setup(c)

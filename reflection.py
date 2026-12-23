@@ -141,11 +141,16 @@ def ask_gap(c,question):
     if sensitive(question) or len(question)>300 or not meaningful or (len(meaningful)<2 and intent.intent not in {"definition","location","person","purpose","cause"}):
         return ""
     old=get(c,"learning.pending_question")
+    if old and normalize(old)!=normalize(question) and not (
+            get(c,"learning.pending_conflict") or get(c,"learning.pending_premise")):
+        # Earlier unresolved turns remain in history for curiosity.ask. Explicit
+        # premise/conflict requests may only be changed by resolving/skipping them.
+        old=None
     if old:
         # Keep previous evidence requests instead of teaching the wrong answer.
         if normalize(old)==normalize(question):
             return "\n\nЭтот вопрос ещё открыт. Если знаешь ответ, напиши «Ответ: …»."
-        return ""
+        return "\n\nСейчас «Ответ» относится к вопросу «"+old+"». Можно написать «Пропусти вопрос»."
     from mind import parse,closure,missing_atoms,render,opposite
     goal_text=re.sub(r"^(?:верно ли|правда ли|следует ли)\s*,?\s*(?:что\s+)?","",question.strip().rstrip("?"),flags=re.I)
     goal=parse(goal_text,plain=True)
@@ -159,13 +164,14 @@ def ask_gap(c,question):
                 premise=render(atom)
                 if not sensitive(premise):
                     put(c,"learning.pending_question","Верно ли, что "+premise+"?")
+                    put(c,"learning.pending_goal",question)
                     put(c,"learning.pending_premise",json.dumps([list(atom),premise],ensure_ascii=False))
                     return "\n\nУточни одно звено: верно ли, что "+premise+"? Напиши «Ответ: да» или «Ответ: нет», при желании объясни."
     put(c,"learning.pending_question",question)
     if intent.intent=="definition" and intent.subject:
         topic=" ".join(intent.subject)
-        return "\n\nМожешь объяснить, что означает «"+topic+"»? Напиши «Ответ: …» или дай пример употребления."
-    return "\n\nПоможешь разобраться именно с этим вопросом? Напиши «Ответ: …» с объяснением; я сохраню и изучу его."
+        return "\nНапиши «"+topic.capitalize()+" — …» или «Ответ: …»."
+    return "\nДля обучения напиши «Ответ: …» с объяснением."
 
 NUM=r"[+-]?\d{1,15}(?:[.,]\d{1,8})?"
 EXPR=rf"{NUM}\s*(?:[+*/×÷−-]|плюс|минус|умножить на|разделить на)\s*{NUM}"
@@ -182,23 +188,38 @@ def arithmetic(question):
     res={"+":lambda:a+b,"-":lambda:a-b,"*":lambda:a*b,"/":lambda:a/b}[op]()
     return a,op,b,res
 
+EQUATION=re.compile(rf"(?<![\d+*/×÷−-])({EXPR})\s*(?:=|равно)\s*({NUM})(?![\d+*/×÷−-]|[.,]\d)",re.I)
+
+
+def clean_arithmetic(body):
+    """Exclude demonstrably false equalities from language training, keeping evidence intact."""
+    from calculation import value
+    def checked(m):
+        parsed=arithmetic(m[1])
+        return m[0] if parsed and parsed[3]==value(m[2]) else " "
+    return EQUATION.sub(checked,body)
+
+
 def verify_arithmetic(c,question):
     from calculation import value,fmt
-    parsed=arithmetic(question)
+    direct=EQUATION.fullmatch(question.strip().rstrip(".?! "))
+    parsed=arithmetic(direct[1] if direct else question)
     if parsed is None:return None
     a,op,b,res=parsed
     if res is None:return "Не удалось вычислить: деление на ноль не определено."
     expression=f"{fmt(a)} {op} {fmt(b)}"
-    versions=[]
+    versions=[(value(direct[2]),"сообщение")] if direct else []
     from study import setup as study_setup
     study_setup(c)
     for source,body in c.execute("""SELECT path,substr(body,1,60000) FROM documents
         UNION ALL SELECT url,substr(body,1,60000) FROM study_materials WHERE kind IN ('official','article') LIMIT 100"""):
-        for m in re.finditer(rf"(?<![\d+*/×÷−-])({EXPR})\s*(?:=|равно)\s*({NUM})(?![\d+*/×÷−-]|[.,]\d)",body,re.I):
+        for m in EQUATION.finditer(body):
             candidate=arithmetic(m[1])
             if candidate and candidate[:3]==(a,op,b):
                 claimed=value(m[2])
-                versions.append((claimed,source))
+                # Repetition of the correct answer must not hide a later conflict.
+                if claimed!=res and (claimed,source) not in versions:
+                    versions.append((claimed,source))
                 if len(versions)>=8:break
         if len(versions)>=8:break
     result=f"Результат: {fmt(res)}.\nРасчёт: {expression} = {fmt(res)}."

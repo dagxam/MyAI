@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 import re
 from local_study import safe_path,STUDY_EXT
 
-def parse(data,splitlist):
+def parse(data,splitlist,plain_text=False):
     value=str(data).strip()
     if not value:raise ValueError("Нет материалов для обучения.")
     # Only a single deliberate URL, never arbitrary dragged instructions.
@@ -12,6 +12,9 @@ def parse(data,splitlist):
         p=urlparse(value)
         if p.hostname and not p.username and not p.password:return "url",value
         raise ValueError("Выбери открытую ссылку без данных для входа.")
+    if plain_text:
+        from clipboard_learning import validate
+        return "text",validate(value)
     items=tuple(splitlist(value))
     if not items or len(items)>30:raise ValueError("За раз перетащи не более 30 файлов или папок.")
     paths=[]

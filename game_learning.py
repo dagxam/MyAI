@@ -27,8 +27,11 @@ def spec_for(title,rules):
     if "последн" in t and "букв" in t and ("начина" in t or "перв" in t):
         return {"mode":"chain","category":"city" if "город" in t or normalize(title)=="города" else "word"}
     # A finite counting race: a goal and a legal range are mandatory.
-    target=re.search(r"(?:до|достиг(?:нуть|ает)|цель)\s+(\d{1,3})",t)
-    span=re.search(r"(?:от\s+1\s+до|прибавлять\s+1\s+\d*\s*до)\s+(\d{1,2})",t)
+    span=re.search(r"\b(?:от 1 до|прибавлять 1 (?:\d+ )?до) (\d{1,2})\b",t)
+    # "от 1 до 3 ... цель 17": the upper bound of a move is not the goal.
+    without_range=t[:span.start()]+" "+t[span.end():] if span else t
+    target=re.search(r"\b(?:до|достиг(?:нуть|ает|ший)|достичь|цель) (\d{1,3})\b",without_range)
+    if re.search(r"\b(?:проигр\w*|не|нельзя|кроме|только)\b",t):return None
     if target and span and ("прибав" in t or "плюс" in t) and ("выигр" in t or "побед" in t):
         n,k=int(target[1]),int(span[1])
         if 2<=n<=300 and 1<=k<=min(n,20):return {"mode":"count","target":n,"max":k}
@@ -38,6 +41,12 @@ def teach(c,title,rules,confirmed=True):
     setup(c);name=normalize(title)
     spec=spec_for(title,rules)
     if not name or len(name)>90 or len(rules)>4000 or sensitive(title+rules):return None
+    prior=c.execute("SELECT spec,confirmed FROM game_rules WHERE name=?",(name,)).fetchone()
+    if prior and prior[1]:
+        if not spec or not confirmed:return None
+        if json.loads(prior[0])!=spec:
+            # Changing from a chain to a race cannot reinterpret the old board.
+            c.execute("UPDATE game_sessions SET outcome='stopped' WHERE name=? AND outcome='active'",(name,))
     c.execute("INSERT OR REPLACE INTO game_rules VALUES (?,?,?,?,?)",
               (name,title,rules,json.dumps(spec,ensure_ascii=False),int(confirmed and bool(spec))))
     return spec
@@ -127,7 +136,7 @@ def handle(c,q,data=None):
     if m:
         if sensitive(m[1]+m[2]):return "Не буду сохранять правила с возможными секретными данными.",False
         spec=teach(c,m[1].strip(),m[2].strip())
-        if not spec:return "Сохранил описание, но пока не понял, как проверить допустимый ход и победу. Уточни эти правила. Я не стану угадывать.",False
+        if not spec:return "Пока не понял, как проверить допустимый ход и победу. Уточни эти правила. Я не стану угадывать.",False
         return "Изучил правила игры «"+m[1].strip()+"». Можешь сказать «Сыграем в "+m[1].strip()+"».",True
     m=re.fullmatch(r"\s*(?:слова игры|города игры)\s+([^:\n]{1,90})\s*:\s*(.+)",q,re.I|re.S)
     if m:
@@ -155,7 +164,7 @@ def handle(c,q,data=None):
         state["last"]=word;state["used"].append(k)
         log_move(c,ident,"user",word)
     else:
-        if not word.isdigit() or not 1<=int(word)<=spec["max"] or state["total"]+int(word)>spec["target"]:
+        if not re.fullmatch(r"[0-9]{1,3}",word) or not 1<=int(word)<=spec["max"] or state["total"]+int(word)>spec["target"]:
             return "Недопустимый ход. Необходимо прибавить число в разрешённом диапазоне и не превысить цель.",False
         state["total"]+=int(word);log_move(c,ident,"user",word)
         if state["total"]==spec["target"]:
@@ -188,6 +197,8 @@ def training_examples(c):
     for title,rules in c.execute("SELECT title,rules FROM game_rules WHERE confirmed=1 LIMIT 100"):
         yield "Какие правила игры "+title+"?",rules
 
+    for name,word in c.execute("SELECT game,word FROM game_words WHERE source='user' ORDER BY rowid DESC LIMIT 200"):
+        yield "Какое слово добавлено в игру "+name+"? "+word,word
     for ident,title,outcome in c.execute("SELECT id,name,outcome FROM game_sessions WHERE outcome IN ('win','loss') ORDER BY id DESC LIMIT 50"):
         moves=c.execute("SELECT actor,move FROM game_moves WHERE game_id=? ORDER BY turn LIMIT 20",(ident,)).fetchall()
         if moves:yield "Как закончилась учебная партия игры "+title+"?",("Мои сохранённые ходы: "+", ".join(move for actor,move in moves if actor=="assistant")+". Итог партии: "+("победа" if outcome=="win" else "проигрыш")+". Это опыт конкретной партии.")

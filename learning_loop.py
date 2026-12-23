@@ -23,6 +23,13 @@ def learn_from_search(c, question, records, candidate, sources=None):
 def next_step(question, online, previous=""):
     if sensitive(question):
         return "Не нашёл достаточно сведений для ответа. Эта задача может содержать личные данные. Могу работать с ней локально, без отправки в интернет."
+    from understanding import analyze
+    intent=analyze(question)
+    topic=" ".join(intent.subject)[:100]
+    if intent.intent=="definition" and topic:
+        return "Что означает «"+topic+"»? Можешь дать определение или показать учебный текст?"
+    if intent.intent=="location" and topic:
+        return "Не нашёл место для «"+topic+"». Где именно искать и в каком источнике это указано?"
     if online:
-        return "Не нашёл надёжного ответа на «"+question[:180]+"». Подскажи, что я упускаю."
-    return "Не нашёл ответа на «"+question[:180]+"» в своей памяти. Можешь научить меня или разрешить поиск в сети."
+        return "Какой источник поможет проверить «"+question[:160]+"»?"
+    return "Что мне нужно знать, чтобы ответить на «"+question[:160]+"»? Можешь привести пример?"

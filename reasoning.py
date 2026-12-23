@@ -103,6 +103,10 @@ def compact_grounded_answer(question,answer):
     content=re.sub(r"\[\d+\]","",content)
     content=re.sub(r"\s+"," ",content).strip()
     if not content:return None
+    if len(content)>360:
+        # Keep whole claims. A cut before a negation could reverse the meaning.
+        ends=[m.end() for m in re.finditer(r"[.!?](?=\s|$)",content[:361])]
+        content=content[:ends[-1]] if ends else "Длинный фрагмент. Попроси показать источники или уточни вопрос."
     if prefix=="В изученных материалах:":
         concise=concise_definition(question,answer)
         if concise:return concise
@@ -114,8 +118,10 @@ def compose(question, records, ranker=None, limit=3):
     """records = (source, title, body). Rank relevant sentences + adjacent
     sentences, remove near duplicates, retain source references. No new facts."""
     from understanding import analyze,supports
-    intent=analyze(question).intent
+    parsed=analyze(question)
+    intent=parsed.intent
     q=terms(re.sub(r"^как работает\s+", "", normalize(question)))
+    if intent=="definition":q=terms(" ".join(parsed.subject))
     if not q: return []
     pool=[]
     procedural=bool(re.search(r"\bкак\s+(?:созда\w*|сдела\w*|настро\w*|откры\w*|установ\w*|исправ\w*|добав\w*|удал\w*)",normalize(question)))
